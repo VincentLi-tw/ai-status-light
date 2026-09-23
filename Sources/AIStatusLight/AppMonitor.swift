@@ -112,11 +112,15 @@ final class AppMonitor: ObservableObject {
     func refreshChatGPTUsage() {
         usageTask?.cancel()
         usageTask = Task { [weak self] in
-            guard let usage = try? await self?.chatGPTUsageFetcher.fetchUsage() else { return }
-            guard !Task.isCancelled else { return }
-            self?.chatGPTUsage = usage
-            guard let self else { return }
-            self.publishToTC002(readings: self.readings, switchAfterUpdate: false)
+            do {
+                guard let usage = try await self?.chatGPTUsageFetcher.fetchUsage() else { return }
+                guard !Task.isCancelled else { return }
+                self?.chatGPTUsage = usage
+                guard let self else { return }
+                self.publishToTC002(readings: self.readings, switchAfterUpdate: false)
+            } catch {
+                FileHandle.standardError.write("ChatGPT usage fetch failed: \(error)\n".data(using: .utf8)!)
+            }
         }
     }
 

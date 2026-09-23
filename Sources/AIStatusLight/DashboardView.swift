@@ -270,13 +270,24 @@ private struct UsageBarRow: View {
         }
     }
 
+    private static func chineseRelativeReset(_ date: Date) -> String {
+        let seconds = max(0, Int(date.timeIntervalSinceNow.rounded()))
+        if seconds < 3600 {
+            return "\(max(1, seconds / 60)) 分鐘"
+        }
+        if seconds < 86_400 {
+            return "\(seconds / 3600) 小時"
+        }
+        return "\(seconds / 86_400) 天"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title)
                     .font(.subheadline)
                 Spacer()
-                Text("\(window.percentUsed)% · 重置於 \(window.resetsAt.formatted(.relative(presentation: .named)))")
+                Text("已使用 \(window.percentUsed)% · \(Self.chineseRelativeReset(window.resetsAt))後重置")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
