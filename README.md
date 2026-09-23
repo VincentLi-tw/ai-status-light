@@ -1,0 +1,116 @@
+# AI Status Light MVP
+
+一個 macOS 原生小工具，讀取 ChatGPT 與 Claude 桌面版的執行狀態，顯示虛擬 RGB 燈，並可把狀態直接傳給 Ulanzi TC002 或 ESP32。
+
+## MVP 能做什麼
+
+- 偵測 ChatGPT／Claude 是否正在執行
+- 判斷待命、生成中、等待操作、完成、錯誤與無法讀取
+- 在視窗與選單列顯示目前狀態
+- 將最新狀態寫到 `/tmp/ai-status-light.json`
+- 將按鈕與狀態訊號寫到 `/tmp/ai-status-light-diagnostics.json`，不包含完整對話
+- 狀態改變時，以 HTTP POST 傳給 ESP32
+- 透過原廠 HTTP API 直接控制 Ulanzi TC002，不需要 MQTT broker 或 ESP32
+- 在 TC002 上建立 `ai_status` Custom App，同時顯示 GPT／Claude 狀態
+- 生成中、等待操作、完成與錯誤使用內嵌 GIF，由 TC002 本機循環，不會逐格串流
+- 測試 TC002 連線、同步目前狀態、顯示測試動畫及遠端切換畫面
+- 支援常見的中英文按鈕文字
+- 自動啟用 Electron 的 Accessibility 網頁樹，以讀取 Claude Desktop 狀態
+- 使用固定的本機指定需求簽章，減少版本更新後重設權限的需要
+- 掃描 Electron Renderer 子程序，支援由輔助程序承載的 Claude 網頁內容
+- 使用 Accessibility hit-test 找出無法由根節點遍歷到的 Electron WebArea
+- 對新版 ChatGPT 桌面版讀取本機的回合狀態（僅讀 `inProgress`／`completed`，不讀提示或回覆內容），避開停止按鈕未出現在 Accessibility tree 的問題
+- 顯示 ChatGPT／Claude 的 5 小時與週用量百分比，App 視窗與 TC002 都會畫成用量條，不需要打開任何用量畫面
+
+## 執行 Mac App
+
+需求：macOS 13 或更新版本，以及 Swift 5.9 或更新版本。
+
+```sh
+chmod +x scripts/make-app.sh
+./scripts/make-app.sh
+open "dist/AI Status Light.app"
+```
+
+第一次啟動後，按「開啟權限設定」，在「系統設定 → 隱私權與安全性 → 輔助使用」允許 AI Status Light。若狀態沒有立即更新，關閉再重新開啟 App。
+
+若 macOS 阻止開啟自行簽署的 App，在 Finder 對 App 按右鍵後選「打開」。
+
+## Ulanzi TC002
+
+需求：TC002 使用原廠 App 韌體 1.1.0 或更新版本，並與 Mac 位於可以互通的同一區域網路。
+
+1. 在 App 的「Ulanzi TC002」區塊填入裝置位址，例如 `http://192.168.50.181`。
+2. Custom App 名稱保留預設 `ai_status`。
+3. 按「測試連線」，確認畫面顯示 TC002 的 App 與 MCU 版本。
+4. 按「顯示測試動畫」，App 會建立 `ai_status` 並切換到該畫面。
+5. 後續 ChatGPT 或 Claude 狀態改變時，App 只送出一次更新；動畫由 TC002 自己循環播放。
+
+「狀態改變時自動切換」開啟時，每次更新都會切回 `ai_status`；關閉後只更新內容，不打斷你手動切換到時鐘或其他 App。
+
+TC002 輸出只包含 App 名稱、狀態、像素色彩與內嵌動畫，不包含提示或回覆內容。HTTP API 沒有驗證機制，請只在可信任的私人區域網路使用，不要把 TC002 的連接埠暴露到網際網路。
+
+### TC002 顏色
+
+| 狀態 | TC002 顯示 |
+|---|---|
+| 未開啟 | 深灰 |
+| 待命 | 白色 |
+| 生成中 | 藍色呼吸動畫 |
+| 等待操作 | 黃色閃爍 |
+| 已完成 | 綠色成功動畫，6 秒後回到待命 |
+| 錯誤 | 紅色快速閃爍 |
+| 無法讀取 | 紫色 |
+
+### 用量條
+
+在 TC002 上，GPT／CLAUDE 各自那半邊最左側會多兩條垂直用量條（5 小時、週額度，由下往上填色，綠／黃／紅對應嚴重度），狀態燈本身大小不變。App 視窗裡的「ChatGPT 用量」「Claude 用量」面板顯示同樣的資料，附上百分比與重置時間。
+
+兩邊的用量都不透過打開任何用量畫面取得：
+
+- **ChatGPT**：背景讀取 `~/.codex/auth.json`（ChatGPT 桌面版自己寫的本機憑證），呼叫其內部用量端點，純讀取、不花費任何額度，每 2 分鐘更新一次。
+- **Claude**：背景讀取 macOS 鑰匙圈裡 Claude Code 已存的 OAuth token（服務名稱 `Claude Code-credentials`），對 API 發一個 `max_tokens: 1` 的最小訊息，從回應的 `anthropic-ratelimit-unified-*` header 讀出用量。這個查詢本身會花掉一點點你的額度，所以只每 10 分鐘查一次。第一次執行時 macOS 會跳出鑰匙圈存取權限對話框，請選「永久允許」。
+
+兩者都是非官方機制，仰賴各家桌面版目前的本機憑證存放方式與回應格式，未來版本更新後可能失效。
+
+## ESP32 提示燈
+
+韌體範例位於 `esp32/AIStatusLightESP32.ino`，使用：
+
+- ESP32
+- 一顆 WS2812／NeoPixel RGB LED
+- Arduino IDE 的 `Adafruit NeoPixel` library
+
+修改韌體中的 Wi-Fi 名稱、密碼和 `LED_PIN`，上傳後從序列監控器取得網址，例如：
+
+```text
+http://192.168.1.50/state
+```
+
+把這個網址貼到 Mac App 的「ESP32 Webhook」欄位。狀態改變時，App 就會通知提示燈。
+
+## 燈號
+
+| 狀態 | 顏色 |
+|---|---|
+| 未開啟 | 熄滅 |
+| 待命 | 白色 |
+| 生成中 | 藍色 |
+| 等待操作 | 黃色 |
+| 已完成 | 綠色，持續 6 秒 |
+| 錯誤 | 紅色 |
+| 無法讀取 | 紫色 |
+
+## 已知限制
+
+- ChatGPT 或 Claude 改變按鈕名稱後，可能要更新 `StateClassifier.swift` 的關鍵字。
+- 新版 ChatGPT 桌面版的本機背景任務也可偵測；舊版或網頁版仍依賴畫面上的 Accessibility 狀態。
+- MVP 每 1.25 秒掃描一次 Accessibility tree；正式版可改成 AXObserver 事件驅動。
+- 不會把對話內容寫入檔案或傳送到 ESP32；Webhook 只包含 App 名稱與狀態。
+- TC002 的 HTTP／MQTT Custom App 不會接收實體按鍵事件；按鈕互動需要另外製作 FlyThings 原生 App。
+
+## 編譯檢查
+
+```sh
+./scripts/verify.sh
+```

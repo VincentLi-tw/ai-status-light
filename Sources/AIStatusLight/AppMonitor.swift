@@ -1,0 +1,380 @@
+import Combine
+import Foundation
+
+@MainActor
+final class AppMonitor: ObservableObject {
+    @Published private(set) var readings: [AppReading]
+    @Published private(set) var aggregateState: ActivityState = .notRunning
+    @Published private(set) var accessibilityGranted = false
+    @Published var webhookURL: String {
+        didSet {
+            UserDefaults.standard.set(webhookURL, forKey: Self.webhookKey)
+        }
+    }
+    @Published var tc002Enabled: Bool {
+        didSet { UserDefaults.standard.set(tc002Enabled, forKey: Self.tc002EnabledKey) }
+    }
+    @Published var tc002BaseURL: String {
+        didSet { UserDefaults.standard.set(tc002BaseURL, forKey: Self.tc002BaseURLKey) }
+    }
+    @Published var tc002AppName: String {
+        didSet { UserDefaults.standard.set(tc002AppName, forKey: Self.tc002AppNameKey) }
+    }
+    @Published var tc002AutoSwitch: Bool {
+        didSet { UserDefaults.standard.set(tc002AutoSwitch, forKey: Self.tc002AutoSwitchKey) }
+    }
+    @Published private(set) var tc002StatusMessage = "尚未連線"
+    @Published private(set) var tc002Connected = false
+    @Published private(set) var tc002IsBusy = false
+    @Published private(set) var chatGPTUsage: ChatGPTUsage?
+    @Published private(set) var claudeUsage: ClaudeUsage?
+
+    private static let webhookKey = "statusWebhookURL"
+    private static let tc002EnabledKey = "tc002Enabled"
+    private static let tc002BaseURLKey = "tc002BaseURL"
+    private static let tc002AppNameKey = "tc002AppName"
+    private static let tc002AutoSwitchKey = "tc002AutoSwitch"
+    private let scanner = AccessibilityScanner()
+    private let chatGPTLocalState = ChatGPTLocalState()
+    private let claudeLocalState = ClaudeLocalState()
+    private let output = StatusOutput()
+    private let tc002Client = TC002Client()
+    private let chatGPTUsageFetcher = ChatGPTUsageFetcher()
+    private let claudeUsageFetcher = ClaudeUsageFetcher()
+    private var timer: Timer?
+    private var usageTimer: Timer?
+    private var claudeUsageTimer: Timer?
+    private var tc002Task: Task<Void, Never>?
+    private var usageTask: Task<Void, Never>?
+    private var claudeUsageTask: Task<Void, Never>?
+    private var coreStates: [AIApp: ActivityState] = [:]
+    private var completedUntil: [AIApp: Date] = [:]
+    private var lastPayloadSignature = ""
+    private var lastTC002Signature = ""
+
+    init() {
+        let now = Date()
+        readings = AIApp.allCases.map {
+            AppReading(app: $0, state: .notRunning, processIdentifier: nil, observedAt: now)
+        }
+        webhookURL = UserDefaults.standard.string(forKey: Self.webhookKey) ?? ""
+        tc002Enabled = UserDefaults.standard.object(forKey: Self.tc002EnabledKey) as? Bool ?? true
+        tc002BaseURL = UserDefaults.standard.string(forKey: Self.tc002BaseURLKey)
+            ?? "http://192.168.50.181"
+        tc002AppName = UserDefaults.standard.string(forKey: Self.tc002AppNameKey) ?? "ai_status"
+        tc002AutoSwitch = UserDefaults.standard.object(forKey: Self.tc002AutoSwitchKey) as? Bool
+            ?? true
+        accessibilityGranted = scanner.isTrusted
+
+        timer = Timer.scheduledTimer(
+            timeInterval: 1.25,
+            target: self,
+            selector: #selector(timerFired),
+            userInfo: nil,
+            repeats: true
+        )
+        timer?.tolerance = 0.2
+        refresh()
+
+        usageTimer = Timer.scheduledTimer(
+            timeInterval: 120,
+            target: self,
+            selector: #selector(usageTimerFired),
+            userInfo: nil,
+            repeats: true
+        )
+        usageTimer?.tolerance = 10
+        refreshChatGPTUsage()
+
+        // Checking Claude's usage spends a sliver of that same usage (it reads
+        // response headers off a real minimal API call), so this polls far
+        // less often than the free ChatGPT check.
+        claudeUsageTimer = Timer.scheduledTimer(
+            timeInterval: 600,
+            target: self,
+            selector: #selector(claudeUsageTimerFired),
+            userInfo: nil,
+            repeats: true
+        )
+        claudeUsageTimer?.tolerance = 30
+        refreshClaudeUsage()
+    }
+
+    deinit {
+        timer?.invalidate()
+        usageTimer?.invalidate()
+        claudeUsageTimer?.invalidate()
+        tc002Task?.cancel()
+        usageTask?.cancel()
+        claudeUsageTask?.cancel()
+    }
+
+    func refreshChatGPTUsage() {
+        usageTask?.cancel()
+        usageTask = Task { [weak self] in
+            guard let usage = try? await self?.chatGPTUsageFetcher.fetchUsage() else { return }
+            guard !Task.isCancelled else { return }
+            self?.chatGPTUsage = usage
+            guard let self else { return }
+            self.publishToTC002(readings: self.readings, switchAfterUpdate: false)
+        }
+    }
+
+    @objc private func usageTimerFired() {
+        refreshChatGPTUsage()
+    }
+
+    func refreshClaudeUsage() {
+        claudeUsageTask?.cancel()
+        claudeUsageTask = Task { [weak self] in
+            guard let usage = try? await self?.claudeUsageFetcher.fetchUsage() else { return }
+            guard !Task.isCancelled else { return }
+            self?.claudeUsage = usage
+            guard let self else { return }
+            self.publishToTC002(readings: self.readings, switchAfterUpdate: false)
+        }
+    }
+
+    @objc private func claudeUsageTimerFired() {
+        refreshClaudeUsage()
+    }
+
+    func requestAccessibilityPermission() {
+        scanner.requestTrustPrompt()
+        refresh()
+    }
+
+    func refresh() {
+        accessibilityGranted = scanner.isTrusted
+        let now = Date()
+
+        var nextReadings: [AppReading] = []
+        var diagnostics: [DiagnosticAppReading] = []
+        var completedThisRefresh = false
+
+        for app in AIApp.allCases {
+            let snapshot = scanner.snapshot(for: app)
+            let localChatGPTTurnInProgress = app == .chatGPT
+                && snapshot.appIsRunning
+                && chatGPTLocalState.hasInProgressTurn()
+            let localClaudeActivity = app == .claude && snapshot.appIsRunning
+                ? claudeLocalState.currentActivity()
+                : .inactive
+            let newCoreState = StateClassifier.classify(
+                snapshot,
+                localChatGPTTurnInProgress: localChatGPTTurnInProgress,
+                localClaudeWaitingForInput: localClaudeActivity.waitingForUserInput,
+                localClaudeTurnInProgress: localClaudeActivity.turnInProgress
+            )
+            let previousCoreState = coreStates[app]
+
+            if ActivityTransition.shouldShowCompletion(
+                from: previousCoreState,
+                to: newCoreState
+            ) {
+                completedUntil[app] = now.addingTimeInterval(6)
+                completedThisRefresh = true
+            }
+
+            coreStates[app] = newCoreState
+            let displayedState: ActivityState
+            if newCoreState == .idle,
+               let deadline = completedUntil[app],
+               deadline > now {
+                displayedState = .completed
+            } else {
+                displayedState = newCoreState
+            }
+
+            nextReadings.append(AppReading(
+                app: app,
+                state: displayedState,
+                processIdentifier: snapshot.processIdentifier,
+                observedAt: now
+            ))
+
+            let buttonLabels = snapshot.probes
+                .filter { $0.role.localizedCaseInsensitiveContains("button") }
+                .map(\.text)
+                .filter { !$0.isEmpty }
+            let signalWords = [
+                "respond", "response", "think", "generat", "finish", "stop",
+                "回應", "回答", "思考", "生成", "產生", "完成", "停止"
+            ]
+            let statusSignals = snapshot.probes
+                .map(\.text)
+                .filter { text in
+                    let lowered = text.lowercased()
+                    return signalWords.contains(where: lowered.contains)
+                }
+
+            var combinedStatusSignals = Array(Set(statusSignals)).sorted()
+            if localChatGPTTurnInProgress {
+                combinedStatusSignals.append("Local ChatGPT turn: inProgress")
+            }
+            if localClaudeActivity.waitingForUserInput {
+                combinedStatusSignals.append("Local Claude state: waitingForUserInput")
+            }
+            if localClaudeActivity.turnInProgress {
+                combinedStatusSignals.append("Local Claude turn: inProgress")
+            }
+
+            diagnostics.append(DiagnosticAppReading(
+                app: app,
+                probeCount: snapshot.probes.count,
+                buttons: Array(Set(buttonLabels)).sorted(),
+                statusSignals: combinedStatusSignals
+            ))
+        }
+
+        if completedThisRefresh {
+            CompletionSound.play()
+        }
+
+        readings = nextReadings
+        output.publishDiagnostics(DiagnosticPayload(apps: diagnostics, observedAt: now))
+
+        aggregateState = readings
+            .map(\.state)
+            .max(by: { $0.priority < $1.priority }) ?? .notRunning
+
+        let payload = StatusPayload(
+            aggregate: aggregateState,
+            apps: readings,
+            observedAt: now
+        )
+        let signature = readings
+            .map { "\($0.app.rawValue):\($0.state.rawValue)" }
+            .joined(separator: "|")
+        let webhookSignature = signature + "|\(webhookURL)"
+
+        if webhookSignature != lastPayloadSignature {
+            lastPayloadSignature = webhookSignature
+            output.publish(payload, webhookURL: webhookURL)
+        }
+
+        let tc002Signature = [
+            signature,
+            tc002BaseURL,
+            tc002AppName,
+            String(tc002AutoSwitch),
+            String(tc002Enabled)
+        ].joined(separator: "|")
+        if tc002Enabled, tc002Signature != lastTC002Signature {
+            lastTC002Signature = tc002Signature
+            publishToTC002(readings: readings, switchAfterUpdate: tc002AutoSwitch)
+        }
+    }
+
+    func sendTestSignal() {
+        let now = Date()
+        let payload = StatusPayload(
+            aggregate: .needsAttention,
+            apps: readings,
+            observedAt: now
+        )
+        output.publish(payload, webhookURL: webhookURL)
+    }
+
+    func testTC002Connection() {
+        let baseURL = tc002BaseURL
+        runTC002Operation(initialMessage: "正在連線…") { [tc002Client] in
+            let info = try await tc002Client.deviceInfo(baseAddress: baseURL)
+            return "已連線 TC002 · App \(info.appVer) · MCU \(info.mcuVer)"
+        }
+    }
+
+    func syncTC002Now() {
+        lastTC002Signature = ""
+        publishToTC002(readings: readings, switchAfterUpdate: tc002AutoSwitch)
+    }
+
+    func sendTC002TestPattern() {
+        let now = Date()
+        let testReadings = [
+            AppReading(
+                app: .chatGPT,
+                state: .generating,
+                processIdentifier: nil,
+                observedAt: now
+            ),
+            AppReading(
+                app: .claude,
+                state: .needsAttention,
+                processIdentifier: nil,
+                observedAt: now
+            )
+        ]
+        publishToTC002(readings: testReadings, switchAfterUpdate: true)
+    }
+
+    func switchToTC002App() {
+        let baseURL = tc002BaseURL
+        let appName = tc002AppName
+        runTC002Operation(initialMessage: "正在切換畫面…") { [tc002Client] in
+            try await tc002Client.switchToCustomApp(
+                baseAddress: baseURL,
+                appName: appName
+            )
+            return "已切換到 \(appName)"
+        }
+    }
+
+    private func publishToTC002(readings: [AppReading], switchAfterUpdate: Bool) {
+        guard tc002Enabled else { return }
+        let baseURL = tc002BaseURL
+        let appName = tc002AppName
+
+        let usage = chatGPTUsage
+        let claudeUsageSnapshot = claudeUsage
+        runTC002Operation(initialMessage: "正在同步狀態…") { [tc002Client] in
+            let payload = try TC002PayloadBuilder.makePayload(
+                readings: readings,
+                chatGPTUsage: usage,
+                claudeUsage: claudeUsageSnapshot
+            )
+            try await tc002Client.updateCustomApp(
+                baseAddress: baseURL,
+                appName: appName,
+                payload: payload
+            )
+            if switchAfterUpdate {
+                try await tc002Client.switchToCustomApp(
+                    baseAddress: baseURL,
+                    appName: appName
+                )
+            }
+            let formatter = DateFormatter()
+            formatter.dateFormat = "HH:mm:ss"
+            return "已同步 · \(formatter.string(from: Date()))"
+        }
+    }
+
+    private func runTC002Operation(
+        initialMessage: String,
+        operation: @escaping () async throws -> String
+    ) {
+        tc002Task?.cancel()
+        tc002IsBusy = true
+        tc002StatusMessage = initialMessage
+
+        tc002Task = Task { [weak self] in
+            do {
+                let message = try await operation()
+                guard !Task.isCancelled else { return }
+                self?.tc002Connected = true
+                self?.tc002StatusMessage = message
+                self?.tc002IsBusy = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.tc002Connected = false
+                self?.tc002StatusMessage = error.localizedDescription
+                self?.tc002IsBusy = false
+            }
+        }
+    }
+
+    @objc private func timerFired() {
+        refresh()
+    }
+}

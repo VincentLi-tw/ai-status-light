@@ -1,0 +1,145 @@
+import Foundation
+import SwiftUI
+
+enum AIApp: String, CaseIterable, Codable, Identifiable {
+    case chatGPT = "chatgpt"
+    case claude = "claude"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .chatGPT: return "ChatGPT"
+        case .claude: return "Claude"
+        }
+    }
+
+    var processNames: [String] {
+        switch self {
+        case .chatGPT: return ["ChatGPT"]
+        case .claude: return ["Claude"]
+        }
+    }
+
+    var bundleHints: [String] {
+        switch self {
+        case .chatGPT: return ["openai", "chatgpt"]
+        case .claude: return ["anthropic", "claude"]
+        }
+    }
+}
+
+enum ActivityState: String, Codable, CaseIterable {
+    case notRunning = "not_running"
+    case idle
+    case generating
+    case needsAttention = "needs_attention"
+    case completed
+    case error
+    case inaccessible
+
+    var title: String {
+        switch self {
+        case .notRunning: return "未開啟"
+        case .idle: return "待命"
+        case .generating: return "生成中"
+        case .needsAttention: return "等待操作"
+        case .completed: return "已完成"
+        case .error: return "發生錯誤"
+        case .inaccessible: return "無法讀取"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .notRunning: return Color(white: 0.24)
+        case .idle: return .white
+        case .generating: return .blue
+        case .needsAttention: return .orange
+        case .completed: return .green
+        case .error: return .red
+        case .inaccessible: return .purple
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .notRunning: return "circle"
+        case .idle: return "circle.fill"
+        case .generating: return "waveform.circle.fill"
+        case .needsAttention: return "exclamationmark.circle.fill"
+        case .completed: return "checkmark.circle.fill"
+        case .error: return "xmark.octagon.fill"
+        case .inaccessible: return "questionmark.circle.fill"
+        }
+    }
+
+    var priority: Int {
+        switch self {
+        case .error: return 70
+        case .needsAttention: return 60
+        case .generating: return 50
+        case .completed: return 40
+        case .inaccessible: return 30
+        case .idle: return 20
+        case .notRunning: return 10
+        }
+    }
+}
+
+struct AppReading: Codable, Identifiable, Equatable {
+    let app: AIApp
+    var state: ActivityState
+    var processIdentifier: Int32?
+    var observedAt: Date
+
+    var id: AIApp { app }
+}
+
+struct StatusPayload: Codable {
+    let aggregate: ActivityState
+    let apps: [AppReading]
+    let observedAt: Date
+}
+
+struct UIProbe: Equatable, Codable {
+    let role: String
+    let text: String
+    let enabled: Bool?
+}
+
+struct DiagnosticAppReading: Codable {
+    let app: AIApp
+    let probeCount: Int
+    let buttons: [String]
+    let statusSignals: [String]
+}
+
+struct DiagnosticPayload: Codable {
+    let apps: [DiagnosticAppReading]
+    let observedAt: Date
+}
+
+struct AccessibilitySnapshot {
+    let appIsRunning: Bool
+    let isAccessible: Bool
+    let processIdentifier: Int32?
+    let probes: [UIProbe]
+}
+
+struct UsageWindow: Codable, Equatable {
+    let percentUsed: Int
+    let resetsAt: Date
+}
+
+struct ChatGPTUsage: Codable, Equatable {
+    let fiveHour: UsageWindow
+    let weekly: UsageWindow
+    let fetchedAt: Date
+}
+
+struct ClaudeUsage: Codable, Equatable {
+    let fiveHour: UsageWindow
+    let weekly: UsageWindow
+    let fetchedAt: Date
+}

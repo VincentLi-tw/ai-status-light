@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>AI Status Light</string>
+    <key>CFBundleExecutable</key>
+    <string>AIStatusLight</string>
+    <key>CFBundleIdentifier</key>
+    <string>tw.vincent.ai-status-light</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>AI Status Light</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+	<string>0.4.10</string>
+    <key>CFBundleVersion</key>
+	<string>18</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>將 ChatGPT 與 Claude 的狀態傳送到區域網路上的 Ulanzi TC002 或 ESP32 提示燈。</string>
+</dict>
+</plist>

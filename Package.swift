@@ -1,0 +1,19 @@
+// swift-tools-version: 5.9
+
+import PackageDescription
+
+let package = Package(
+    name: "AIStatusLight",
+    platforms: [
+        .macOS(.v13)
+    ],
+    products: [
+        .executable(name: "AIStatusLight", targets: ["AIStatusLight"])
+    ],
+    targets: [
+        .executableTarget(
+            name: "AIStatusLight",
+            path: "Sources/AIStatusLight"
+        )
+    ]
+)
