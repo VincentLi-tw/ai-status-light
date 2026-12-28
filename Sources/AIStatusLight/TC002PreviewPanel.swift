@@ -114,7 +114,7 @@ private struct TC002PixelDisplay: View {
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(.white.opacity(0.05)))
-            .accessibilityLabel("TC002 像素預覽：GPT \(chatGPT.title)，\(labels[1].content) \(claude.title)")
+            .accessibilityLabel("TC002 像素預覽：GPT \(chatGPT.title)，\(style == .mascot ? "Claw" : "Claude") \(claude.title)")
         }
     }
 
