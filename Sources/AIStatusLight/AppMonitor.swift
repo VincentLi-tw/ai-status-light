@@ -6,6 +6,16 @@ final class AppMonitor: ObservableObject {
     @Published private(set) var readings: [AppReading]
     @Published private(set) var aggregateState: ActivityState = .notRunning
     @Published private(set) var accessibilityGranted = false
+    @Published var accessibilityScanEnabled: Bool {
+        didSet {
+            AccessibilitySettings(defaults: .standard).isEnabled = accessibilityScanEnabled
+            gate.enabled = accessibilityScanEnabled
+            // Losing or gaining a signal source is not a finished turn.
+            coreStates = [:]
+            completedUntil = [:]
+            refresh()
+        }
+    }
     @Published var webhookURL: String {
         didSet {
             UserDefaults.standard.set(webhookURL, forKey: Self.webhookKey)
@@ -37,7 +47,10 @@ final class AppMonitor: ObservableObject {
     private static let tc002BaseURLKey = "tc002BaseURL"
     private static let tc002AppNameKey = "tc002AppName"
     private static let tc002AutoSwitchKey = "tc002AutoSwitch"
-    private let scanner = AccessibilityScanner()
+    private var gate = AccessibilityGate(
+        backend: AccessibilityScanner(),
+        runningPID: RunningApps.processIdentifier(for:)
+    )
     private let hookEventStore = HookEventStore(
         directory: HookInstaller(
             homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
@@ -81,7 +94,9 @@ final class AppMonitor: ObservableObject {
         tc002AutoSwitch = UserDefaults.standard.object(forKey: Self.tc002AutoSwitchKey) as? Bool
             ?? true
         diagnosticsEnabled = DiagnosticsSettings(defaults: .standard).isEnabled
-        accessibilityGranted = scanner.isTrusted
+        accessibilityScanEnabled = AccessibilitySettings(defaults: .standard).isEnabled
+        gate.enabled = accessibilityScanEnabled
+        accessibilityGranted = gate.isTrusted
         diagnosticsWriter.removeStaleFiles()
         hookEventStore.prune(olderThan: now.addingTimeInterval(-24 * 60 * 60))
 
@@ -163,12 +178,12 @@ final class AppMonitor: ObservableObject {
     }
 
     func requestAccessibilityPermission() {
-        scanner.requestTrustPrompt()
+        gate.requestTrustPrompt()
         refresh()
     }
 
     func refresh() {
-        accessibilityGranted = scanner.isTrusted
+        accessibilityGranted = gate.isTrusted
         let now = Date()
 
         var nextReadings: [AppReading] = []
@@ -181,7 +196,7 @@ final class AppMonitor: ObservableObject {
         )
 
         for app in AIApp.allCases {
-            let snapshot = scanner.snapshot(for: app)
+            let snapshot = gate.snapshot(for: app)
             // hooks > rollout > Accessibility.
             let opinion = opinions[app] ?? SourceOpinion.none
             let (newCoreState, suppressCompletion) = SessionStateResolver.combine(

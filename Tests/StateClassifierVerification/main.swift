@@ -42,8 +42,8 @@ do {
         "Always allow must request attention"
     )
     try require(
-        StateClassifier.classify(snapshot(["確認執行 button"])) == .needsAttention,
-        "A concise Chinese confirmation action must request attention"
+        StateClassifier.classify(snapshot(["確認執行 button", "拒絕 button"])) == .needsAttention,
+        "A confirmation next to a reject choice must request attention"
     )
     try require(
         StateClassifier.classify(snapshot(["Stop response button"])) == .generating,
@@ -54,8 +54,8 @@ do {
         "A sidebar title containing stop generating must remain idle"
     )
     try require(
-        StateClassifier.classify(snapshot(["Skip button"])) == .needsAttention,
-        "Claude's interactive question must request attention"
+        StateClassifier.classify(snapshot(["Skip button"])) == .idle,
+        "A lone Skip button is an ordinary button"
     )
     try require(
         StateClassifier.classify(snapshot(["Idle Skip meeting button"])) == .idle,

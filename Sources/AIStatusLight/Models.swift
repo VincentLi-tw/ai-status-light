@@ -14,18 +14,20 @@ enum AIApp: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    var processNames: [String] {
+    private var bundleIdentifiers: [String] {
         switch self {
-        case .chatGPT: return ["ChatGPT"]
-        case .claude: return ["Claude"]
+        // ChatGPT desktop now ships as com.openai.codex; .chat is the old one.
+        case .chatGPT: return ["com.openai.codex", "com.openai.chat"]
+        case .claude: return ["com.anthropic.claudefordesktop"]
         }
     }
 
-    var bundleHints: [String] {
-        switch self {
-        case .chatGPT: return ["openai", "chatgpt"]
-        case .claude: return ["anthropic", "claude"]
+    /// Exact matches only: other OpenAI apps (e.g. Atlas) are not ChatGPT.
+    func matches(localizedName: String?, bundleIdentifier: String?) -> Bool {
+        if let bundle = bundleIdentifier?.lowercased(), bundleIdentifiers.contains(bundle) {
+            return true
         }
+        return localizedName == displayName
     }
 }
 

@@ -1,10 +1,11 @@
 import Foundation
 
 enum StateClassifier {
-    private static let generatingButtonPrefixes = [
-        "stop generating", "stop response", "stop streaming", "stop",
-        "cancel generation", "cancel response",
-        "停止生成", "停止回應", "停止回答", "停止", "取消生成", "取消回應"
+    // Whole labels only: "Stop dictation" or "Stop sharing" is not generation.
+    private static let generatingButtonLabels: Set<String> = [
+        "stop", "stop generating", "stop response", "stop streaming",
+        "stop answering", "stop responding", "cancel generation", "cancel response",
+        "停止", "停止生成", "停止回應", "停止回答", "取消生成", "取消回應"
     ]
 
     private static let generatingStatusMarkers = [
@@ -15,9 +16,18 @@ enum StateClassifier {
     ]
 
     private static let attentionButtonPrefixes = [
-        "allow", "allow once", "always allow", "approve", "confirm", "continue",
-        "review action", "run command", "skip",
-        "允許", "批准", "核准", "確認", "繼續", "執行指令", "略過"
+        "allow", "allow once", "always allow", "approve", "review action", "run command",
+        "允許", "批准", "核准", "執行指令"
+    ]
+
+    // Everyday button names. They mean a pending permission only when a reject
+    // choice is offered next to them.
+    private static let ambiguousButtonPrefixes = [
+        "continue", "skip", "review", "confirm", "繼續", "略過", "確認"
+    ]
+
+    private static let rejectButtonLabels: Set<String> = [
+        "deny", "reject", "don't allow", "拒絕", "不允許"
     ]
 
     // Claude exposes sidebar rows as buttons too. Their accessible labels begin
@@ -50,7 +60,11 @@ enum StateClassifier {
             return .error
         }
 
-        if buttons.contains(where: { isAttentionButton($0.text) }) {
+        let offersReject = buttons.contains { isRejectButton($0.text) }
+        let attentionPrefixes = offersReject
+            ? attentionButtonPrefixes + ambiguousButtonPrefixes
+            : attentionButtonPrefixes
+        if buttons.contains(where: { isAttentionButton($0.text, prefixes: attentionPrefixes) }) {
             return .needsAttention
         }
 
@@ -83,17 +97,16 @@ enum StateClassifier {
     private static func containsMarker(_ source: String, markers: [String]) -> Bool {
         let normalized = normalize(source)
 
-        return markers.contains { marker in
-            let foldedMarker = normalize(marker)
-
-            if foldedMarker == "stop" || foldedMarker == "停止" {
-                return normalized == foldedMarker
-            }
-            return normalized.contains(foldedMarker)
-        }
+        return markers.contains { normalized.contains(normalize($0)) }
     }
 
-    private static func isAttentionButton(_ source: String) -> Bool {
+    private static func isRejectButton(_ source: String) -> Bool {
+        let label = stripAccessibilityRole(from: normalize(source))
+            .replacingOccurrences(of: "’", with: "'")
+        return rejectButtonLabels.contains(label)
+    }
+
+    private static func isAttentionButton(_ source: String, prefixes: [String]) -> Bool {
         let normalized = normalize(source)
 
         guard !navigationButtonPrefixes.contains(where: { normalized.hasPrefix($0) }) else {
@@ -103,7 +116,7 @@ enum StateClassifier {
         let label = stripAccessibilityRole(from: normalized)
         guard !label.isEmpty, label.count <= 64 else { return false }
 
-        return attentionButtonPrefixes.contains { prefix in
+        return prefixes.contains { prefix in
             let marker = normalize(prefix)
 
             if label == marker || label.hasPrefix(marker + " ") {
@@ -118,19 +131,7 @@ enum StateClassifier {
     }
 
     private static func isGeneratingButton(_ source: String) -> Bool {
-        let normalized = normalize(source)
-
-        guard !navigationButtonPrefixes.contains(where: { normalized.hasPrefix($0) }) else {
-            return false
-        }
-
-        let label = stripAccessibilityRole(from: normalized)
-        guard !label.isEmpty, label.count <= 48 else { return false }
-
-        return generatingButtonPrefixes.contains { prefix in
-            let marker = normalize(prefix)
-            return label == marker || label.hasPrefix(marker + " ")
-        }
+        generatingButtonLabels.contains(stripAccessibilityRole(from: normalize(source)))
     }
 
     private static func stripAccessibilityRole(from source: String) -> String {
