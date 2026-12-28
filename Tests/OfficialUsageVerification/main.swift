@@ -1477,6 +1477,178 @@ func testCodexAwkwardOutput() async throws {
     }
 }
 
+// MARK: - Re-verification of the 9c363e7 fixes
+
+func isStale(_ usage: ClaudeUsage, at minute: Double) -> Bool {
+    UsageFreshness.isStale(fiveHour: usage.fiveHour, weekly: usage.weekly,
+                           fetchedAt: usage.fetchedAt, now: minutes(minute))
+}
+
+func testMergeUnknownResetInterleaved() throws {
+    var accumulator = ClaudeUsageAccumulator()
+    func apply(_ five: UsageWindow?, _ week: UsageWindow?, _ at: Double, _ source: UsageSource) throws -> ClaudeUsage {
+        accumulator.apply(reading(five: five, week: week, at: at, source: source))
+        return try unwrap(accumulator.usage, "usage at t+\(at)")
+    }
+    let first = window(0, minutes(0))
+    var usage = try apply(first, window(50, weekReset), 0, .claudeCLI)
+    for round in 1...6 {  // weekly only, statusline and CLI alternating
+        let at = Double(round * 5)
+        usage = try apply(nil, window(50 + round, weekReset), at, round % 2 == 0 ? .claudeCLI : .statusline)
+        try require(usage.fiveHour.resetsAt == usage.fetchedAt && !isStale(usage, at: at + 1),
+                    "Round \(round): unknown reset lost: \(usage)")
+    }
+    usage = try apply(first, window(50, weekReset), 0, .claudeCLI)  // old reading again
+    try require(usage.fetchedAt == minutes(30) && usage.fiveHour.resetsAt == minutes(30), "Old reading moved time: \(usage)")
+    try require(isStale(usage, at: 30 + 21), "No new data for 21 min must be stale")
+
+    // unknown -> known: the real reset applies and expires normally
+    usage = try apply(window(7, minutes(100)), nil, 35, .statusline)
+    try require(usage.fiveHour == window(7, minutes(100)), "Known reset not taken: \(usage)")
+    usage = try apply(nil, window(60, weekReset), 101, .statusline)
+    try require(isStale(usage, at: 102), "A 5 h window past its real reset must be stale")
+
+    // known -> unknown (CLI), then weekly only: unknown again, not the old time
+    usage = try apply(window(0, minutes(110)), nil, 110, .claudeCLI)
+    usage = try apply(nil, window(61, weekReset), 115, .statusline)
+    try require(usage.fiveHour == window(0, minutes(115)) && !isStale(usage, at: 116), "\(usage)")
+
+    // both unknown expire by age alone
+    usage = try apply(window(0, minutes(200)), window(0, minutes(200)), 200, .claudeCLI)
+    try require(!isStale(usage, at: 201) && isStale(usage, at: 221), "Both unknown")
+}
+
+func testToolLocatorOutputFile() throws {
+    try withSandbox { sandbox in
+        let tool = try sandbox.script("tools/aisl-fake-tool", "exit 0")
+        let mode = sandbox.url("mode")
+        let profile = sandbox.url(".zprofile")
+        let temporary = fileManager.temporaryDirectory
+        func leftovers() throws -> [String] {
+            try fileManager.contentsOfDirectory(atPath: temporary.path).filter { $0.hasPrefix("aisl-which-") }
+        }
+        func locate(_ body: String) throws -> (URL?, TimeInterval) {
+            try body.write(to: profile, atomically: true, encoding: .utf8)
+            let start = Date()
+            let found = ToolLocator.locate("aisl-fake-tool", homeDirectory: sandbox.directory)
+            return (found, Date().timeIntervalSince(start))
+        }
+        setenv("ZDOTDIR", sandbox.directory.path, 1)
+        defer { unsetenv("ZDOTDIR") }
+        let path = "export PATH=\(quoted(tool.deletingLastPathComponent().path)):$PATH\n"
+        let before = try leftovers()
+
+        let big = try locate("/usr/bin/stat -f %Lp <&1 >\(quoted(mode.path))\n/usr/bin/head -c 20000000 /dev/zero\necho\n\(path)")
+        try require(big.0?.path == tool.path && big.1 < 5, "Large profile output: \(big)")
+        try require(text(mode) == "600\n", "Output file mode: \(text(mode))")
+        let background = try locate("/bin/sleep 9 &\n\(path)")
+        try require(background.0?.path == tool.path && background.1 < 5, "Background job: \(background)")
+        let hang = try locate("/bin/sleep 30\n")
+        try require(hang.0 == nil && hang.1 < 7, "Hung profile: \(hang)")
+        let after = try leftovers()
+        try require(after == before, "Temporary files left behind: \(after)")
+    }
+}
+
+func testChatGPTAppServerCauseWithoutCredentials() async throws {
+    try await withAsyncSandbox { sandbox in
+        let auth = #"printf '{"id":%s,"error":{"code":-1,"message":"authentication required"}}\n' "$id""#
+        // Built one by one: every fake codex lives at the same path.
+        let cases: [(UsageError, () throws -> CodexAppServerClient?)] = [
+            (.toolNotFound("codex"), { codexClient(nil) }),
+            (.processFailed(3), { codexClient(try sandbox.script("bin/dies", "exit 3")) }),
+            (.timedOut, { codexClient(try fakeCodex(sandbox, onRead: "exec /bin/sleep 30"), timeout: 1) }),
+            (.notSignedIn, { codexClient(try fakeCodex(sandbox, onRead: auth)) }),
+            (.notSignedIn, { nil })
+        ]
+        for (expected, client) in cases {
+            let fetcher = try chatGPTFetcher(sandbox, appServer: try client(), auth: false) { _ in (200, whamBody) }
+            try await expectUsageError(expected, "no auth.json") { try await fetcher.fetchUsage() }
+            try require(StubProtocol.requests.isEmpty, "No request without credentials")
+        }
+        let withAuth = try chatGPTFetcher(sandbox, appServer: codexClient(nil)) { _ in (503, Data()) }
+        try await expectUsageError(.httpStatus(503), "fallback ran, so its cause is shown") {
+            try await withAuth.fetchUsage()
+        }
+    }
+}
+
+func testBridgeUninstallReportsLostBackup() throws {
+    for broken in [false, true] {
+        try withSandbox { sandbox in
+            let fixture = try makeBridge(sandbox, settings: ["statusLine": ["type": "command", "command": "printf old"], "model": "opus"])
+            _ = try install(fixture)
+            try require(try fixture.bridge.uninstall(), "A normal uninstall reports success")
+            _ = try install(fixture)
+            let backup = fixture.support.appendingPathComponent("statusline-original.json")
+            if broken { try Data("{".utf8).write(to: backup) } else { try fileManager.removeItem(at: backup) }
+            try require(try !fixture.bridge.uninstall(), "A lost backup must be reported")
+            try require(statusLine(fixture) == nil, "Bridge still referenced")
+            try require(json(bytes(fixture.settingsURL))?["model"] as? String == "opus", "Other keys lost")
+        }
+    }
+}
+
+func testBridgeDanglingSymlink() throws {
+    for relative in [false, true] {
+        try withSandbox { sandbox in
+            let fixture = try makeBridge(sandbox, settings: nil)
+            let target = sandbox.url("dotfiles/not yet/claude.json")
+            try fileManager.createSymbolicLink(
+                atPath: fixture.settingsURL.path,
+                withDestinationPath: relative ? "../dotfiles/not yet/claude.json" : target.path)
+            _ = try install(fixture)
+            try require(isSymlink(fixture.settingsURL), "Link replaced (relative: \(relative))")
+            try require(json(bytes(target))?["statusLine"] != nil, "Target not written (relative: \(relative))")
+        }
+    }
+}
+
+/// sh runs a trap after the foreground `cat` returns; it must then stop.
+func testBridgeTermStops() throws {
+    try withSandbox { sandbox in
+        let original = try fakeStatusline(sandbox)
+        let fixture = try makeBridge(sandbox, settings: settingsWithOriginal(original.command))
+        _ = try install(fixture)
+        let tmp = try sandbox.folder("term-tmp")
+        let input = Pipe()
+        let process = Process()
+        process.executableURL = fixture.bridge.scriptURL
+        process.environment = ["PATH": "/usr/bin:/bin", "TMPDIR": tmp.path + "/"]
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        usleep(500_000)
+        kill(process.processIdentifier, SIGTERM)
+        usleep(200_000)
+        try input.fileHandleForWriting.close()
+        let deadline = Date().addingTimeInterval(5)
+        while process.isRunning && Date() < deadline { usleep(10_000) }
+        try require(!process.isRunning, "Script did not stop")
+        try require(process.terminationStatus == 1, "Exit \(process.terminationStatus)")
+        try require(!exists(original.count), "Original ran although the script was cancelled")
+        try require(try fileManager.contentsOfDirectory(atPath: tmp.path).isEmpty, "stdin copy left behind")
+    }
+}
+
+func testCLIColourCodes() throws {
+    let esc = "\u{1B}"
+    let reading = try parseCLI("""
+    \(esc)[1mCurrent session:\(esc)[0m \(esc)[38;5;208m18% used\(esc)[0m · resets Dec 28 at 7:50pm (Asia/Taipei)
+    \(esc)[32mCurrent week (all models): 21% used · day 2 of 7 · resets Jan 2, 2027 at 9pm (Asia/Taipei)\(esc)[m
+    """)
+    try require(reading.fiveHour == window(18, cliSessionReset) && reading.weekly == window(21, cliWeekReset), "\(reading)")
+}
+
+func testCodexExitWithoutReply() async throws {
+    try await withAsyncSandbox { sandbox in
+        let quiet = try sandbox.script("bin/codex", "read a; exit 0")
+        try await expectUsageError(.unrecognizedOutput, "exit 0 without a reply") {
+            try await codexClient(quiet).fetchUsage()
+        }
+    }
+}
+
 // MARK: - Runner
 
 let tests: [(String, () async throws -> Void)] = [
@@ -1514,7 +1686,11 @@ let tests: [(String, () async throws -> Void)] = [
     ("FR-03", testFreshnessUnknownReset), ("MG-10", testMergeUnknownResetSurvivesPartialReading),
     ("MG-11", testMergeReappliedFileKeepsNewerTimestamp), ("BR-15", testBridgeNullValues),
     ("BR-16", testBridgeUninstallAfterSupportFilesLost), ("TL-01", testToolLocatorBackgroundJobInProfile),
-    ("CF-08", testClaudeFetcherAwkwardOutput), ("CX-11", testCodexAwkwardOutput)
+    ("CF-08", testClaudeFetcherAwkwardOutput), ("CX-11", testCodexAwkwardOutput),
+    ("MG-12", testMergeUnknownResetInterleaved), ("TL-02", testToolLocatorOutputFile),
+    ("GF-05", testChatGPTAppServerCauseWithoutCredentials), ("BR-17", testBridgeUninstallReportsLostBackup),
+    ("BR-18", testBridgeDanglingSymlink), ("BR-19", testBridgeTermStops),
+    ("CP-08", testCLIColourCodes), ("CX-12", testCodexExitWithoutReply)
 ]
 
 setvbuf(stdout, nil, _IOLBF, 0)

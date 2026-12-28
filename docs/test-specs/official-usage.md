@@ -181,6 +181,14 @@ ChatGPTUsageFetcher(homeDirectory: URL, session: URLSession, appServer: CodexApp
 | TL-01 | 登入 shell 的 profile 留下背景工作（用 `ZDOTDIR` 隔離） | locate 不存在的工具 | 7 秒內回傳 nil | `testToolLocatorBackgroundJobInProfile` |
 | CF-08 | 大輸出、分段慢輸出、CRLF、孫行程佔住輸出、輸出一半就關閉 | fetch | 正確解析或 `unrecognizedOutput`，不等孫行程 | `testClaudeFetcherAwkwardOutput` |
 | CX-11 | CRLF、大量通知、超長行、大量 stderr、無止盡輸出、回一半就關閉 | fetch | 正確或依原因失敗，子程序回收 | `testCodexAwkwardOutput` |
+| MG-12 | 5h 重置未知 | 多輪只有週視窗的讀數交錯、舊讀數重套、未知與已知互換 | 未知維持未知；真實重置時間照常過期；無新資料按年齡過期 | `testMergeUnknownResetInterleaved` |
+| TL-02 | profile 大量輸出、背景工作、卡住 | locate | 上限內返回；暫存檔 0600 且清掉 | `testToolLocatorOutputFile` |
+| GF-05 | 沒有 auth.json | app-server 各種失敗 | 顯示 app-server 的原因，不送請求 | `testChatGPTAppServerCauseWithoutCredentials` |
+| BR-17 | 備份遺失或損壞 | 移除 | 回傳 false，橋接移除，其他 key 保留 | `testBridgeUninstallReportsLostBackup` |
+| BR-18 | 懸空符號連結（絕對、相對） | 安裝 | 連結保留，寫到目標 | `testBridgeDanglingSymlink` |
+| BR-19 | 腳本等待 stdin | 送 SIGTERM | exit 1、不執行原指令、不留暫存檔 | `testBridgeTermStops` |
+| CP-08 | 帶 ANSI 色碼 | parse | 正確解析 | `testCLIColourCodes` |
+| CX-12 | codex exit 0 未回覆 | fetch | `unrecognizedOutput` | `testCodexExitWithoutReply` |
 
 ## 邊界情況
 
