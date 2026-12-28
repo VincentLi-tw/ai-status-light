@@ -115,12 +115,22 @@
 | WR-02 | 掃描所有 Sources 的 `.install(` 呼叫鏈 | 至少有一個呼叫；只從 `HooksPanel` 所在檔觸發；`init`、`onAppear`、`.task`、`refresh`、`timerFired` 到不了；面板有 `Button` | `WR02_installOnlyFromTheInstallButton` |
 | WR-03 | 讀 `DashboardView.swift` | 有 `HooksPanel()` | `WR03_dashboardShowsTheHooksPanel` |
 
+### 驗收補充
+
+| ID | 前置條件 | 步驟 | 預期結果 | 測試函式 |
+|---|---|---|---|---|
+| IN-17 | 設定檔是指向不存在目標的 symlink | `install` | link 仍是 symlink（寫到目標或 throw 皆可） | `IN17_danglingSymlinkIsNotReplaced` |
+| SH-13 | 已安裝 | 合法 JSON 的內容欄位含 `\u0000` 或落單 surrogate | 照常記錄；codex `Stop` 仍印 `{}` | `SH13_unusualEscapesStillRecord` |
+| SH-14 | 已安裝 | `tool_name` 含 shell／JSON 特殊字元；事件檔、事件目錄換成 symlink | 不執行任何內容、不記 `tool_name`、不寫到沙盒的事件目錄之外 | `SH14_hostileValuesAndLinksStayContained` |
+| SH-15 | 已安裝 | 同一 session 並發 80 次不同事件，同時持續讀取 | 讀到的一定是完整記錄；不殘留暫存檔 | `SH15_concurrentMixedEventsNeverCorrupt` |
+| RR-12 | 32 MB rollout，生命週期事件在開頭 | 首次讀取，再附加並讀取 200 次 | 首讀 < 3 秒、200 次 < 2 秒 | `RR12_multiMegabyteFilesStayFast` |
+
 ## 測試方式
 
 - 檔案：`Tests/HookStateVerification/`（`main.swift`、`Fixtures/`）。
 - 執行：`./scripts/verify.sh`。
 - 隔離：測試只寫自己的暫存目錄；hook.sh 的環境從零建立；`verify.sh` 另外把整個測試程式的 `HOME`、`CFFIXED_USER_HOME` 指到暫存目錄，避免有問題的實作碰到真實設定。
-- 「沒寫入」類案例都有正向對照，空實作不會通過。實作前 58 條全部 FAIL。
+- 「沒寫入」類案例都有正向對照，空實作不會通過。原本的 58 條在實作前全部 FAIL；驗收補充是實作後才加的。
 
 ## 邊界情況
 
@@ -134,5 +144,5 @@
 - SwiftUI 實際操作與 `AppMonitor` 執行期行為（含完成提示是否真的被 `suppressCompletion` 擋下、多久呼叫一次 `prune`）。
 - 真實 Claude Code、Codex 是否觸發這些事件，以及 Codex 的 hook 信任流程。需要實機驗收。
 - `claude -p` 查用量時是否有設 `AI_STATUS_LIGHT_IGNORE`（屬於用量功能那邊）。
-- `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等自訂位置；dangling symlink；多個 App 同時改設定檔；磁碟滿。
+- `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 等自訂位置；多個 App 同時改設定檔；磁碟滿。
 - 恰好等於 `prune` 截止時間的檔案；同一 session 有多個 rollout 檔。
