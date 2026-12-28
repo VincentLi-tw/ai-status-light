@@ -33,6 +33,14 @@ final class AppMonitor: ObservableObject {
     @Published var tc002AutoSwitch: Bool {
         didSet { UserDefaults.standard.set(tc002AutoSwitch, forKey: Self.tc002AutoSwitchKey) }
     }
+    @Published var tc002AnimationStyle: TC002AnimationStyle {
+        didSet {
+            guard tc002AnimationStyle != oldValue else { return }
+            TC002AnimationSettings(defaults: .standard).style = tc002AnimationStyle
+            // Redraw right away, without pulling the clock to this app.
+            publishToTC002(readings: readings, switchAfterUpdate: false)
+        }
+    }
     @Published var diagnosticsEnabled: Bool {
         didSet { diagnosticsWriter.setEnabled(diagnosticsEnabled) }
     }
@@ -109,6 +117,7 @@ final class AppMonitor: ObservableObject {
         tc002AppName = UserDefaults.standard.string(forKey: Self.tc002AppNameKey) ?? "ai_status"
         tc002AutoSwitch = UserDefaults.standard.object(forKey: Self.tc002AutoSwitchKey) as? Bool
             ?? true
+        tc002AnimationStyle = TC002AnimationSettings(defaults: .standard).style
         diagnosticsEnabled = DiagnosticsSettings(defaults: .standard).isEnabled
         accessibilityScanEnabled = AccessibilitySettings(defaults: .standard).isEnabled
         gate.enabled = accessibilityScanEnabled
@@ -446,11 +455,13 @@ final class AppMonitor: ObservableObject {
 
         let usage = chatGPTUsage
         let claudeUsageSnapshot = claudeUsage
+        let style = tc002AnimationStyle
         runTC002Operation(initialMessage: "正在同步狀態…") { [tc002Client] in
             let payload = try TC002PayloadBuilder.makePayload(
                 readings: readings,
                 chatGPTUsage: usage,
-                claudeUsage: claudeUsageSnapshot
+                claudeUsage: claudeUsageSnapshot,
+                style: style
             )
             try await tc002Client.updateCustomApp(
                 baseAddress: baseURL,

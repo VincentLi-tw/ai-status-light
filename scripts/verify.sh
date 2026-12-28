@@ -11,6 +11,7 @@ swiftc \
   Sources/AIStatusLight/Models.swift \
   Sources/AIStatusLight/TC002Artwork.swift \
   Sources/AIStatusLight/TC002PayloadBuilder.swift \
+  Sources/AIStatusLight/TC002AnimationStyle.swift \
   Tests/TC002PayloadVerification/main.swift \
   -o "$VERIFICATION_DIR/tc002-payload-tests"
 
@@ -106,5 +107,27 @@ env -i PATH=/usr/bin:/bin HOME="$USAGE_HOME" CFFIXED_USER_HOME="$USAGE_HOME" \
   TMPDIR="$USAGE_HOME/tmp/" LANG=en_US.UTF-8 \
   /usr/bin/sandbox-exec -f "$VERIFICATION_DIR/usage.sb" \
   "$VERIFICATION_DIR/official-usage-tests" "$PROJECT_DIR"
+
+# TC002 animation style tests (docs/test-specs/animation-style.md).
+ANIMATION_TESTS="Tests/TC002AnimationVerification"
+
+# The committed goldens must still match the history they were frozen from
+# (skipped where that history is unavailable, e.g. a shallow clone).
+if git cat-file -e d99cba0^{commit} 2>/dev/null && git cat-file -e c03be41^{commit} 2>/dev/null; then
+  mkdir -p "$VERIFICATION_DIR/goldens"
+  "$ANIMATION_TESTS/make-goldens.sh" "$VERIFICATION_DIR/goldens"
+  diff -r "$VERIFICATION_DIR/goldens" "$ANIMATION_TESTS/Golden"
+fi
+
+swiftc \
+  Sources/AIStatusLight/Models.swift \
+  Sources/AIStatusLight/TC002Artwork.swift \
+  Sources/AIStatusLight/TC002PayloadBuilder.swift \
+  Sources/AIStatusLight/TC002AnimationStyle.swift \
+  $ANIMATION_TESTS/Golden/*.swift \
+  "$ANIMATION_TESTS/main.swift" \
+  -o "$VERIFICATION_DIR/tc002-animation-tests"
+
+"$VERIFICATION_DIR/tc002-animation-tests" "$PROJECT_DIR"
 
 echo "AI Status Light verification passed"
