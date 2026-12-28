@@ -578,7 +578,7 @@ func testBridgeInvalidSettings() throws {
             try require(bytes(fixture.settingsURL) == Data(broken.utf8), "Bytes changed for: \(broken)")
             try require(!fixture.bridge.isInstalled(), "Reported installed for: \(broken)")
             try require(!exists(fixture.bridge.scriptURL), "Script left behind for: \(broken)")
-            try? fixture.bridge.uninstall()
+            _ = try? fixture.bridge.uninstall()
             try require(bytes(fixture.settingsURL) == Data(broken.utf8), "uninstall changed: \(broken)")
         }
     }
@@ -1357,6 +1357,126 @@ func testDashboardShowsSourceAndStaleness() throws {
     try require(!view.contains("鑰匙圈"), "Old Keychain wording remains")
 }
 
+// MARK: - Acceptance additions (boundaries found while reviewing)
+
+/// Decision 2: a window without a reset time stays "unknown", not expired.
+func testFreshnessUnknownReset() throws {
+    let fetched = t0.addingTimeInterval(-60)
+    let unknown = window(0, fetched), known = window(5, t0.addingTimeInterval(3600))
+    try require(!UsageFreshness.isStale(fiveHour: unknown, weekly: known, fetchedAt: fetched, now: t0),
+                "An unknown reset time must not make fresh data stale")
+    try require(UsageFreshness.isStale(fiveHour: unknown, weekly: unknown,
+                                       fetchedAt: fetched, now: fetched.addingTimeInterval(1201)),
+                "Unknown reset times must still expire by age")
+}
+
+/// Decision 2 must survive a later reading that only carries the other window.
+func testMergeUnknownResetSurvivesPartialReading() throws {
+    var accumulator = ClaudeUsageAccumulator()
+    accumulator.apply(reading(five: window(0, minutes(0)), week: window(50, weekReset), at: 0, source: .claudeCLI))
+    accumulator.apply(reading(five: nil, week: window(51, weekReset), at: 1))
+    let usage = try unwrap(accumulator.usage, "usage")
+    try require(!UsageFreshness.isStale(fiveHour: usage.fiveHour, weekly: usage.weekly,
+                                        fetchedAt: usage.fetchedAt, now: minutes(2)),
+                "1 minute old data is shown as expired: unknown 5 h reset became a past time")
+}
+
+/// AppMonitor re-applies the same bridge file every minute.
+func testMergeReappliedFileKeepsNewerTimestamp() throws {
+    let file = reading(five: window(40, fiveReset), week: window(50, weekReset), at: 0)
+    var accumulator = ClaudeUsageAccumulator()
+    accumulator.apply(file)
+    accumulator.apply(reading(five: window(45, fiveReset), week: nil, at: 30, source: .claudeCLI))
+    accumulator.apply(file)
+    try expect(try unwrap(accumulator.usage, "usage"),
+               window(45, fiveReset), window(50, weekReset), 30, .claudeCLI)
+}
+
+/// JSON null is common in real statusline input. Run this on macOS 13/14 too.
+func testBridgeNullValues() throws {
+    try withSandbox { sandbox in
+        let original = try fakeStatusline(sandbox)
+        let fixture = try makeBridge(sandbox, settings: settingsWithOriginal(original.command))
+        let command = try install(fixture)
+        let input = Data(#"{"context_window":{"current_usage":null},"a":[null],"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1798463687,"x":null},"seven_day":null}}"#.utf8)
+        let result = try runShell(command, stdin: input, in: sandbox)
+        try require(result.stdout == expectedOriginalStdout && result.status == 0, "Passthrough broke")
+        let parsed = ClaudeStatuslineParser.parse(bytes(fixture.bridge.dataURL))
+        try require(parsed?.fiveHour?.percentUsed == 12 && parsed?.weekly == nil,
+                    "null values broke the data file: \(text(fixture.bridge.dataURL))")
+    }
+}
+
+/// If the saved original is gone, the remove button must still get the user out.
+func testBridgeUninstallAfterSupportFilesLost() throws {
+    try withSandbox { sandbox in
+        let fixture = try makeBridge(sandbox, settings: settingsWithOriginal("printf old"))
+        _ = try install(fixture)
+        try fileManager.removeItem(at: fixture.support)
+        try fixture.bridge.install()  // the obvious repair attempt
+        try fixture.bridge.uninstall()
+        try require(!fixture.bridge.isInstalled(), "Still installed")
+    }
+}
+
+/// A login shell that leaves a background job holding stdout must not defeat the
+/// 5 s limit. ZDOTDIR keeps the real and the test HOME untouched.
+func testToolLocatorBackgroundJobInProfile() throws {
+    try withSandbox { sandbox in
+        try "/bin/sleep 9 &\n".write(to: sandbox.url(".zprofile"), atomically: true, encoding: .utf8)
+        setenv("ZDOTDIR", sandbox.directory.path, 1)
+        defer { unsetenv("ZDOTDIR") }
+        let start = Date()
+        let found = ToolLocator.locate("aisl-no-such-tool", homeDirectory: sandbox.directory)
+        let elapsed = Date().timeIntervalSince(start)
+        try require(found == nil, "Nothing to find")
+        try require(elapsed < 7, "locate() blocked for \(Int(elapsed)) s, as long as the background job lived")
+    }
+}
+
+func testClaudeFetcherAwkwardOutput() async throws {
+    try await withAsyncSandbox { sandbox in
+        for body in [
+            "/usr/bin/head -c 3000000 /dev/zero; echo; echo '\(sessionLine)'",
+            "printf 'Current sess'; /bin/sleep 0.5; printf 'ion: 18%% used\\r\\n'",
+            "echo '\(sessionLine)'; /bin/sleep 5 & exit 0"
+        ] {
+            let start = Date()
+            let result = try await claudeFetcher(sandbox, try fakeClaude(sandbox, body)).fetchUsage()
+            try require(result.fiveHour?.percentUsed == 18, "Output not parsed: \(body)")
+            try require(Date().timeIntervalSince(start) < 4, "Waited for a grandchild: \(body)")
+        }
+        let half = try fakeClaude(sandbox, "printf 'Current sess'; exec 1>&-; exit 0")
+        try await expectUsageError(.unrecognizedOutput, "closed mid-line") {
+            try await claudeFetcher(sandbox, half).fetchUsage()
+        }
+    }
+}
+
+func testCodexAwkwardOutput() async throws {
+    try await withAsyncSandbox { sandbox in
+        for onRead in [
+            "printf '{\"id\":%s,\"result\":%s}\\r\\n' \"$id\" '\(measuredResult)'",
+            "/usr/bin/yes '{\"method\":\"n\"}' | /usr/bin/head -n 100000; \(readReply)",
+            "printf '{\"id\":99,\"x\":\"'; /usr/bin/head -c 2000000 /dev/zero | /usr/bin/tr '\\0' a; printf '\"}\\n'; \(readReply)",
+            "/usr/bin/head -c 3000000 /dev/zero >&2; \(readReply)"
+        ] {
+            try expectMeasured(try await codexClient(try fakeCodex(sandbox, onRead: onRead)).fetchUsage())
+        }
+        let flood = try fakeCodex(sandbox, onRead: "exec /usr/bin/yes '{\"method\":\"n\"}'")
+        try await expectUsageError(.timedOut, "endless notifications") {
+            try await codexClient(flood, timeout: 1).fetchUsage()
+        }
+        try await requireReaped(sandbox.url("codex.pid"), "Flooding server left running")
+        let closes = try fakeCodex(sandbox, onRead: "printf '{\"id\":'; exec 1>&-; exec /bin/sleep 30")
+        do {
+            _ = try await codexClient(closes).fetchUsage()
+            throw Failure(description: "Half a reply must fail")
+        } catch is UsageError {}
+        try await requireReaped(sandbox.url("codex.pid"), "Server that closed stdout left running")
+    }
+}
+
 // MARK: - Runner
 
 let tests: [(String, () async throws -> Void)] = [
@@ -1390,7 +1510,11 @@ let tests: [(String, () async throws -> Void)] = [
     ("GF-03", testChatGPTErrorsByCause), ("GF-04", testChatGPTBothFailNoTokenLeak),
     ("FR-01", testFreshnessAge), ("FR-02", testFreshnessReset), ("ER-01", testErrorMessages),
     ("ST-01", testNoMessagesProbe), ("ST-02", testNoKeychainAccess),
-    ("ST-03", testMonitorWiring), ("ST-04", testDashboardShowsSourceAndStaleness)
+    ("ST-03", testMonitorWiring), ("ST-04", testDashboardShowsSourceAndStaleness),
+    ("FR-03", testFreshnessUnknownReset), ("MG-10", testMergeUnknownResetSurvivesPartialReading),
+    ("MG-11", testMergeReappliedFileKeepsNewerTimestamp), ("BR-15", testBridgeNullValues),
+    ("BR-16", testBridgeUninstallAfterSupportFilesLost), ("TL-01", testToolLocatorBackgroundJobInProfile),
+    ("CF-08", testClaudeFetcherAwkwardOutput), ("CX-11", testCodexAwkwardOutput)
 ]
 
 setvbuf(stdout, nil, _IOLBF, 0)

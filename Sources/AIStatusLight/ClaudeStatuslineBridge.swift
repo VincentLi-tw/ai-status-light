@@ -68,19 +68,23 @@ struct ClaudeStatuslineBridge {
         try writeSettings(settings)
     }
 
-    /// Leaves a statusLine the user has since replaced untouched.
-    func uninstall() throws {
+    /// Leaves a statusLine the user has since replaced untouched. Returns false
+    /// when the saved original is gone: the bridge is still removed, but the
+    /// previous statusLine could not be restored.
+    @discardableResult
+    func uninstall() throws -> Bool {
         var settings = try readSettings()
         guard (settings["statusLine"] as? [String: Any])?["command"] as? String == command else {
-            return
+            return true
         }
-        let saved = try Data(contentsOf: originalURL)
-        let original = (try JSONSerialization.jsonObject(with: saved)) as? [String: Any]
+        let original = (try? Data(contentsOf: originalURL))
+            .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         settings["statusLine"] = original?["statusLine"]
         try writeSettings(settings)
         for url in [scriptURL, originalURL, originalCommandURL, dataURL] {
             try? FileManager.default.removeItem(at: url)
         }
+        return original != nil
     }
 
     /// A missing file is an empty configuration; anything unreadable is refused.
@@ -99,7 +103,12 @@ struct ClaudeStatuslineBridge {
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         )
         // Write through a symlink (dotfile setups) and keep the file's mode.
-        let target = settingsURL.resolvingSymlinksInPath()
+        var target = settingsURL.resolvingSymlinksInPath()
+        // A link whose target does not exist yet is left unresolved above.
+        if let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: target.path) {
+            target = URL(fileURLWithPath: destination, relativeTo: target.deletingLastPathComponent())
+                .standardizedFileURL
+        }
         let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
         let mode = (attributes?[.posixPermissions] as? NSNumber)?.intValue ?? 0o600
         try FileManager.default.createDirectory(
@@ -144,7 +153,8 @@ struct ClaudeStatuslineBridge {
         }
 
         input=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/aisl-statusline.XXXXXX") || run_original
-        trap '/bin/rm -f "$input"' EXIT HUP INT TERM
+        trap '/bin/rm -f "$input"' EXIT
+        trap 'exit 1' HUP INT TERM
         /bin/cat > "$input"
 
         (
