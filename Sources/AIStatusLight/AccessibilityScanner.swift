@@ -3,10 +3,35 @@ import ApplicationServices
 import Darwin
 import Foundation
 
-final class AccessibilityScanner {
-    private let maxDepth = 18
-    private let maxElements = 3_000
-    private let maxTextLength = 180
+enum RunningApps {
+    static func processIdentifier(for target: AIApp) -> Int32? {
+        let regular = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular
+        }
+        // A bundle identifier match wins over a mere display name match.
+        let match = regular.first {
+            target.matches(localizedName: nil, bundleIdentifier: $0.bundleIdentifier)
+        } ?? regular.first {
+            target.matches(localizedName: $0.localizedName, bundleIdentifier: $0.bundleIdentifier)
+        }
+        return match?.processIdentifier
+    }
+}
+
+final class AccessibilityScanner: AccessibilityBackend {
+    private final class Scopes {
+        let pid: Int32
+        let tree = ComposerScope<AXNode>()
+        let hitTest = ComposerScope<AXNode>()
+        var hitTestRoots: [AXNode] = []
+        var lastHitTest = Date.distantPast
+
+        init(pid: Int32) {
+            self.pid = pid
+        }
+    }
+
+    private var scopes: [AIApp: Scopes] = [:]
 
     var isTrusted: Bool {
         AXIsProcessTrusted()
@@ -19,26 +44,20 @@ final class AccessibilityScanner {
         _ = AXIsProcessTrustedWithOptions(options)
     }
 
-    func snapshot(for target: AIApp) -> AccessibilitySnapshot {
-        guard let runningApp = findRunningApplication(for: target) else {
-            return AccessibilitySnapshot(
-                appIsRunning: false,
-                isAccessible: isTrusted,
-                processIdentifier: nil,
-                probes: []
-            )
-        }
-
+    func snapshot(for target: AIApp, processIdentifier: Int32) -> AccessibilitySnapshot {
         guard isTrusted else {
             return AccessibilitySnapshot(
                 appIsRunning: true,
                 isAccessible: false,
-                processIdentifier: runningApp.processIdentifier,
+                processIdentifier: processIdentifier,
                 probes: []
             )
         }
 
-        let root = AXUIElementCreateApplication(runningApp.processIdentifier)
+        let root = AXUIElementCreateApplication(processIdentifier)
+        // A hung app must not freeze our main thread for the 6 s default.
+        // Only the system-wide element applies the timeout to every element.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
         // Electron delays building its Chromium accessibility tree until an
         // assistive client opts in. Claude Desktop otherwise exposes only its
         // native window and menu bar, which makes generation impossible to see.
@@ -56,264 +75,152 @@ final class AccessibilityScanner {
                 true as CFTypeRef
             )
         }
-        var probes: [UIProbe] = []
 
-        // Claude can expose thousands of sidebar nodes before the active chat.
-        // Traverse the focused composer's small control group first, then sample
-        // likely composer coordinates. Neither consumes the main tree's budget.
-        scanFocusedComposer(root, probes: &probes)
-        var anchorVisited = 0
-        scanHitTestAnchors(root, visited: &anchorVisited, probes: &probes)
+        let scope: Scopes
+        if let existing = scopes[target], existing.pid == processIdentifier {
+            scope = existing
+        } else {
+            scope = Scopes(pid: processIdentifier)
+            scopes[target] = scope
+        }
 
-        var visited = 0
-        walk(
-            root,
-            depth: 0,
-            visited: &visited,
-            probes: &probes,
-            prioritizeTrailingChildren: target == .claude
-        )
-
-        // Chromium's accessible web content can live in a renderer helper
-        // instead of the Electron browser process. Scan direct helpers too.
-        for childPID in childProcessIdentifiers(of: runningApp.processIdentifier) {
-            guard visited < maxElements else { break }
-            let childRoot = AXUIElementCreateApplication(childPID)
-            walk(
-                childRoot,
-                depth: 0,
-                visited: &visited,
-                probes: &probes,
-                prioritizeTrailingChildren: target == .claude
-            )
+        // Chromium's web content can live in a renderer helper instead of the
+        // Electron browser process, so direct helpers are extra roots.
+        let windows = AXNode(element: root).elements(kAXWindowsAttribute)
+        let helpers = childProcessIdentifiers(of: processIdentifier)
+            .map { AXNode(element: AXUIElementCreateApplication($0)) }
+        let now = Date()
+        var probes = scope.tree.probes(windows: windows + helpers, now: now)
+        if probes.isEmpty {
+            if now.timeIntervalSince(scope.lastHitTest) >= 5 {
+                scope.lastHitTest = now
+                scope.hitTestRoots = hitTestedWebAreas(root, windows: windows)
+            }
+            probes = scope.hitTest.probes(windows: scope.hitTestRoots, now: now)
         }
 
         return AccessibilitySnapshot(
             appIsRunning: true,
             isAccessible: true,
-            processIdentifier: runningApp.processIdentifier,
+            processIdentifier: processIdentifier,
             probes: probes
         )
     }
 
-    private func scanFocusedComposer(
-        _ application: AXUIElement,
-        probes: inout [UIProbe]
-    ) {
-        guard var neighborhood = elementAttribute(application, kAXFocusedUIElementAttribute) else {
-            return
-        }
+    /// Some Electron web areas are not reachable from the root but do answer a
+    /// hit test, so sample the places where a composer can be.
+    private func hitTestedWebAreas(_ application: AXUIElement, windows: [AXNode]) -> [AXNode] {
+        var found: [AXNode] = []
+        for window in windows.prefix(3) {
+            guard let frame = window.frame else { continue }
+            for (x, y) in [(0.5, 0.92), (0.65, 0.92), (0.5, 0.5)] {
+                var hit: AXUIElement?
+                guard AXUIElementCopyElementAtPosition(
+                    application,
+                    Float(frame.minX + frame.width * x),
+                    Float(frame.minY + frame.height * y),
+                    &hit
+                ) == .success else { continue }
 
-        // In Claude's Chromium tree the composer controls are normally siblings
-        // under the focused text area's grandparent.
-        for _ in 0..<2 {
-            guard let parent = elementAttribute(neighborhood, kAXParentAttribute) else { break }
-            neighborhood = parent
-        }
-
-        var focusedVisited = 0
-        walk(neighborhood, depth: 0, visited: &focusedVisited, probes: &probes)
-    }
-
-    private func findRunningApplication(for target: AIApp) -> NSRunningApplication? {
-        let runningApplications = NSWorkspace.shared.runningApplications
-
-        if let exactMatch = runningApplications.first(where: { app in
-            let name = app.localizedName?.lowercased() ?? ""
-            return target.processNames.contains(where: { name == $0.lowercased() })
-        }) {
-            return exactMatch
-        }
-
-        return runningApplications.first { app in
-            let bundle = app.bundleIdentifier?.lowercased() ?? ""
-            return app.activationPolicy == .regular && target.bundleHints.contains { hint in
-                bundle.contains(hint.lowercased())
+                var current = hit.map(AXNode.init(element:))
+                for _ in 0..<40 {
+                    guard let node = current else { break }
+                    if node.role == "AXWebArea" {
+                        if !found.contains(where: { CFEqual($0.element, node.element) }) {
+                            found.append(node)
+                        }
+                        break
+                    }
+                    current = node.parent
+                }
             }
         }
+        return found
     }
 
     private func childProcessIdentifiers(of parentPID: pid_t) -> [pid_t] {
         var buffer = [pid_t](repeating: 0, count: 128)
-        let byteCount = buffer.withUnsafeMutableBytes { rawBuffer in
+        // Returns the number of processes, not bytes.
+        let result = buffer.withUnsafeMutableBytes { rawBuffer in
             proc_listchildpids(parentPID, rawBuffer.baseAddress, Int32(rawBuffer.count))
         }
-        guard byteCount > 0 else { return [] }
-        let count = min(Int(byteCount) / MemoryLayout<pid_t>.size, buffer.count)
+        guard result > 0 else { return [] }
+        let count = min(Int(result), buffer.count)
         return Array(buffer.prefix(count)).filter { $0 > 0 }
     }
+}
 
-    private func scanHitTestAnchors(
-        _ application: AXUIElement,
-        visited: inout Int,
-        probes: inout [UIProbe]
-    ) {
-        guard let windows = attribute(application, kAXWindowsAttribute) as? [AXUIElement] else {
-            return
-        }
+private struct AXNode: UINode {
+    private static let maxTextLength = 180
 
-        let xFractions: [CGFloat] = [0.15, 0.35, 0.5, 0.7, 0.78, 0.85]
-        let yFractions: [CGFloat] = [0.15, 0.35, 0.45, 0.5, 0.75, 0.9, 0.95]
-        for window in windows.prefix(3) {
-            guard let origin = pointAttribute(window, kAXPositionAttribute),
-                  let size = sizeAttribute(window, kAXSizeAttribute),
-                  size.width > 0,
-                  size.height > 0 else {
-                continue
-            }
+    let element: AXUIElement
 
-            for xFraction in xFractions {
-                for yFraction in yFractions {
-                    guard visited < maxElements else { return }
-                    let x = origin.x + size.width * xFraction
-                    let y = origin.y + size.height * yFraction
-                    var hitElement: AXUIElement?
-                    guard AXUIElementCopyElementAtPosition(
-                        application,
-                        Float(x),
-                        Float(y),
-                        &hitElement
-                    ) == .success,
-                    let hitElement else {
-                        continue
-                    }
-
-                    var current: AXUIElement? = hitElement
-                    for _ in 0..<14 {
-                        guard let element = current else { break }
-                        let role = stringAttribute(element, kAXRoleAttribute) ?? ""
-                        let text = compactText(for: element, role: role)
-                        if !text.isEmpty {
-                            probes.append(UIProbe(
-                                role: role,
-                                text: text,
-                                enabled: boolAttribute(element, kAXEnabledAttribute)
-                            ))
-                        }
-                        visited += 1
-                        if visited >= maxElements { return }
-                        current = elementAttribute(element, kAXParentAttribute)
-                    }
-                }
-            }
-        }
+    var role: String {
+        string(kAXRoleAttribute) ?? ""
     }
 
-    private func pointAttribute(_ element: AXUIElement, _ name: String) -> CGPoint? {
-        guard let rawValue = attribute(element, name),
-              CFGetTypeID(rawValue) == AXValueGetTypeID() else {
-            return nil
-        }
-        let value = unsafeBitCast(rawValue, to: AXValue.self)
-        var point = CGPoint.zero
-        guard AXValueGetValue(value, .cgPoint, &point) else { return nil }
-        return point
-    }
-
-    private func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
-        guard let rawValue = attribute(element, name),
-              CFGetTypeID(rawValue) == AXUIElementGetTypeID() else {
-            return nil
-        }
-        return unsafeBitCast(rawValue, to: AXUIElement.self)
-    }
-
-    private func sizeAttribute(_ element: AXUIElement, _ name: String) -> CGSize? {
-        guard let rawValue = attribute(element, name),
-              CFGetTypeID(rawValue) == AXValueGetTypeID() else {
-            return nil
-        }
-        let value = unsafeBitCast(rawValue, to: AXValue.self)
-        var size = CGSize.zero
-        guard AXValueGetValue(value, .cgSize, &size) else { return nil }
-        return size
-    }
-
-    private func walk(
-        _ element: AXUIElement,
-        depth: Int,
-        visited: inout Int,
-        probes: inout [UIProbe],
-        prioritizeTrailingChildren: Bool = false
-    ) {
-        guard depth <= maxDepth, visited < maxElements else { return }
-        visited += 1
-
-        let role = stringAttribute(element, kAXRoleAttribute) ?? ""
-        let enabled = boolAttribute(element, kAXEnabledAttribute)
-        let text = compactText(for: element, role: role)
-
-        if !text.isEmpty {
-            probes.append(UIProbe(role: role, text: text, enabled: enabled))
-        }
-
-        guard let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else {
-            return
-        }
-
-        let orderedChildren = prioritizeTrailingChildren
-            ? Array(children.reversed())
-            : children
-
-        for child in orderedChildren {
-            walk(
-                child,
-                depth: depth + 1,
-                visited: &visited,
-                probes: &probes,
-                prioritizeTrailingChildren: prioritizeTrailingChildren
-            )
-            if visited >= maxElements { break }
-        }
-    }
-
-    private func compactText(for element: AXUIElement, role: String) -> String {
-        var values: [String] = []
-        let attributes: [String] = [
-            kAXTitleAttribute,
-            kAXDescriptionAttribute,
-            kAXHelpAttribute,
-            kAXIdentifierAttribute,
-            kAXRoleDescriptionAttribute
+    /// The label alone, so the classifier can compare whole labels.
+    var text: String {
+        // Placeholder before value, so a search field with a query in it is
+        // still recognised; help covers buttons named only by their tooltip.
+        let names = [
+            kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute,
+            kAXValueAttribute, kAXHelpAttribute
         ]
-
-        for attributeName in attributes {
-            if let value = stringAttribute(element, attributeName), value.count <= maxTextLength {
-                values.append(value)
+        for name in names {
+            if let value = string(name)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty, value.count <= Self.maxTextLength {
+                return value
             }
         }
-
-        let shouldReadValue = role.localizedCaseInsensitiveContains("button")
-            || role.localizedCaseInsensitiveContains("statictext")
-            || role.localizedCaseInsensitiveContains("group")
-
-        if shouldReadValue,
-           let value = stringAttribute(element, kAXValueAttribute),
-           value.count <= maxTextLength {
-            values.append(value)
-        }
-
-        return Array(Set(values))
-            .sorted()
-            .joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return ""
     }
 
-    private func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
+    var enabled: Bool? {
+        (attribute(kAXEnabledAttribute) as? NSNumber)?.boolValue
+    }
+
+    var childNodes: [AXNode] {
+        elements(kAXChildrenAttribute)
+    }
+
+    var parent: AXNode? {
+        guard let value = attribute(kAXParentAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return AXNode(element: unsafeBitCast(value, to: AXUIElement.self))
+    }
+
+    var frame: CGRect? {
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard read(kAXPositionAttribute, .cgPoint, into: &origin),
+              read(kAXSizeAttribute, .cgSize, into: &size),
+              size.width > 0, size.height > 0 else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
+    private func read<T>(_ name: String, _ type: AXValueType, into result: inout T) -> Bool {
+        guard let value = attribute(name), CFGetTypeID(value) == AXValueGetTypeID() else {
+            return false
+        }
+        return withUnsafeMutableBytes(of: &result) { buffer in
+            guard let base = buffer.baseAddress else { return false }
+            return AXValueGetValue(unsafeBitCast(value, to: AXValue.self), type, base)
+        }
+    }
+
+    func elements(_ name: String) -> [AXNode] {
+        (attribute(name) as? [AXUIElement])?.map(AXNode.init(element:)) ?? []
+    }
+
+    private func attribute(_ name: String) -> AnyObject? {
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(element, name as CFString, &value)
         guard result == .success else { return nil }
         return value
     }
 
-    private func stringAttribute(_ element: AXUIElement, _ name: String) -> String? {
-        attribute(element, name) as? String
-    }
-
-    private func boolAttribute(_ element: AXUIElement, _ name: String) -> Bool? {
-        if let number = attribute(element, name) as? NSNumber {
-            return number.boolValue
-        }
-        return nil
+    private func string(_ name: String) -> String? {
+        attribute(name) as? String
     }
 }

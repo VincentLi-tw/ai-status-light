@@ -58,4 +58,16 @@ mkdir -p "$VERIFICATION_DIR/hook-home"
 HOME="$VERIFICATION_DIR/hook-home" CFFIXED_USER_HOME="$VERIFICATION_DIR/hook-home" \
   "$VERIFICATION_DIR/hook-state-tests" "$PROJECT_DIR"
 
+# AX optional (docs/test-specs/ax-optional.md)
+swiftc \
+  Sources/AIStatusLight/Models.swift \
+  Sources/AIStatusLight/StateClassifier.swift \
+  Sources/AIStatusLight/AccessibilitySettings.swift \
+  Sources/AIStatusLight/AccessibilityGate.swift \
+  Sources/AIStatusLight/ComposerScope.swift \
+  Tests/AXOptionalVerification/main.swift \
+  -o "$VERIFICATION_DIR/ax-optional-tests"
+
+"$VERIFICATION_DIR/ax-optional-tests" "$PROJECT_DIR"
+
 echo "AI Status Light verification passed"

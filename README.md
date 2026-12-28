@@ -17,10 +17,11 @@
 - 生成中、等待操作、完成與錯誤使用內嵌 GIF，由 TC002 本機循環，不會逐格串流
 - 測試 TC002 連線、同步目前狀態、顯示測試動畫及遠端切換畫面
 - 支援常見的中英文按鈕文字
+- 輔助使用掃描為選用功能（預設關閉），只讀取聊天輸入框附近的控制項
 - 自動啟用 Electron 的 Accessibility 網頁樹，以讀取 Claude Desktop 狀態
 - 使用固定的本機指定需求簽章，減少版本更新後重設權限的需要
 - 掃描 Electron Renderer 子程序，支援由輔助程序承載的 Claude 網頁內容
-- 使用 Accessibility hit-test 找出無法由根節點遍歷到的 Electron WebArea
+- 根節點找不到輸入框時，改用 Accessibility hit-test 找 Electron WebArea
 - 以 Claude Code 與 Codex 官方 lifecycle hooks 回報工作中、等待操作、完成與錯誤（需在 App 內按「安裝」，見「狀態 hooks」）
 - 未安裝 hooks 時，讀取 Codex 本機 session 記錄的回合事件判斷工作中、完成與中斷
 - 顯示 ChatGPT／Claude 的 5 小時與週用量百分比，App 視窗與 TC002 都會畫成用量條，不需要打開任何用量畫面
@@ -35,7 +36,14 @@ chmod +x scripts/make-app.sh
 open "dist/TEST AI Status Light.app"
 ```
 
-第一次啟動後，按「開啟權限設定」，在「系統設定 → 隱私權與安全性 → 輔助使用」允許 AI Status Light。若狀態沒有立即更新，關閉再重新開啟 App。
+### 輔助使用掃描（選用）
+
+預設關閉：App 不會呼叫 Accessibility API，也不會要求權限，只顯示 ChatGPT／Claude 是否開啟，以及 hooks 與 Codex session 記錄回報的狀態。開啟掃描後，hooks 與 session 記錄仍優先，掃描只在兩者沒有意見時使用。
+
+需要從桌面版聊天視窗判斷狀態時，開啟「使用輔助使用掃描」，按「開啟權限設定」，在「系統設定 → 隱私權與安全性 → 輔助使用」允許 AI Status Light。若狀態沒有立即更新，關閉再重新開啟 App。
+
+- 只讀取聊天輸入框附近控制項的名稱，不讀側欄、對話內容與草稿
+- 「Continue／Skip／Review／Confirm／繼續／略過／確認」這類一般按鈕，旁邊有「Deny／Reject／拒絕」等按鈕時才算等待操作
 
 若 macOS 阻止開啟自行簽署的 App，在 Finder 對 App 按右鍵後選「打開」。
 
@@ -131,9 +139,10 @@ http://192.168.1.50/state
 ## 已知限制
 
 - ChatGPT 或 Claude 改變按鈕名稱後，可能要更新 `StateClassifier.swift` 的關鍵字。
-- ChatGPT 與 Claude 的一般聊天、網頁版仍依賴畫面上的 Accessibility 狀態。
+- ChatGPT 與 Claude 的一般聊天、網頁版沒有 hooks 可用，需開啟輔助使用掃描才能從畫面判斷狀態。
 - Claude Code 被使用者中斷時不一定會送出事件；「生成中」在 10 分鐘（工具執行中為 60 分鐘）沒有新事件後自動結束。
-- MVP 每 1.25 秒掃描一次 Accessibility tree；正式版可改成 AXObserver 事件驅動。
+- 開啟輔助使用掃描時，每 1.25 秒讀一次輸入框附近的控制項（輸入框位置會快取）；正式版可改成 AXObserver 事件驅動。
+- 核准卡或錯誤橫幅若不在輸入框附近，或出現時輸入框被整個換掉，輔助使用掃描會偵測不到。
 - 不會把對話內容寫入檔案或傳送到 ESP32；Webhook 只包含 App 名稱與狀態。
 - TC002 的 HTTP／MQTT Custom App 不會接收實體按鍵事件；按鈕互動需要另外製作 FlyThings 原生 App。
 

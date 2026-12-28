@@ -23,6 +23,7 @@ struct DashboardView: View {
                     }
                 }
 
+                accessibilityPanel
                 permissionPanel
                 HooksPanel()
                 chatGPTUsagePanel
@@ -176,7 +177,7 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var permissionPanel: some View {
-        if !monitor.accessibilityGranted {
+        if monitor.accessibilityScanEnabled && !monitor.accessibilityGranted {
             HStack(spacing: 12) {
                 Image(systemName: "hand.raised.fill")
                     .font(.title2)
@@ -184,7 +185,7 @@ struct DashboardView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("需要「輔助使用」權限")
                         .font(.headline)
-                    Text("只讀取按鈕名稱與狀態，不儲存對話內容。")
+                    Text("只讀取輸入框附近控制項的名稱與狀態，不儲存對話內容。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -197,6 +198,18 @@ struct DashboardView: View {
             .padding(14)
             .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
         }
+    }
+
+    private var accessibilityPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("使用輔助使用掃描", isOn: $monitor.accessibilityScanEnabled)
+                .toggleStyle(.switch)
+            Text("預設關閉。開啟後可從桌面版聊天視窗輸入框附近的按鈕判斷生成中與等待操作，需要 macOS「輔助使用」權限；hooks 與 Codex session 記錄的狀態優先；關閉時只顯示是否開啟與這兩者回報的狀態。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var diagnosticsPanel: some View {
