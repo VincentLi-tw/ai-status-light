@@ -221,7 +221,7 @@ enum TC002Artwork {
 
     /// Where the GIF of one service goes in the meter or icon style.
     static func spritePosition(app: AIApp, style: TC002AnimationStyle) -> (x: Int, y: Int) {
-        if style == .meter { return (15, app == .chatGPT ? 1 : 10) }
+        if style == .meter { return (14, app == .chatGPT ? 0 : 9) }
         return (app == .chatGPT ? 9 : 35, 7)
     }
 
@@ -232,13 +232,17 @@ enum TC002Artwork {
         style: TC002AnimationStyle
     ) -> (width: Int, height: Int, frames: [TC002GIF.Frame]) {
         style == .meter
-            ? (4, 5, lampFrames(for: state))
+            ? (7, 7, lampFrames(for: state))
             : (9, 9, iconFrames(for: state))
     }
 
     private static func lampFrames(for state: ActivityState) -> [TC002GIF.Frame] {
         func lamp(_ color: String, _ milliseconds: Int) -> TC002GIF.Frame {
-            frame([".##.", "####", "####", "####", ".##."], color, milliseconds)
+            // A circle of radius 3, the same as the normal style's dot.
+            frame(
+                ["..###..", ".#####.", "#######", "#######", "#######", ".#####.", "..###.."],
+                color, milliseconds
+            )
         }
         switch state {
         case .notRunning: return [lamp("#202020", 1000)]

@@ -38,7 +38,7 @@ TC002PayloadBuilder.makePayload(...)  // 簽章不變
 ### GIF 格式
 
 - `data:image/gif;base64,…`，`GIF89a`，最後一個 byte 是 `0x3B`，之後沒有資料。
-- 邏輯畫面：燈 4×5、圖示 9×9。
+- 邏輯畫面：燈 7×7、圖示 9×9。
 - 幀數恰好等於契約（不可拆幀或併幀）；靜態狀態一幀，delay 與循環不限。
 - delay 單位 1/100 秒。契約的時間都是 10 ms 的倍數，**換算沒有誤差，要求完全相等**。
 - 動畫 GIF 要有 NETSCAPE2.0 且 loop count = 0（無限循環）。
@@ -95,6 +95,9 @@ TC002PayloadBuilder.makePayload(...)  // 簽章不變
 | SC-04 | 同上 | 找 frame 計算 | 不再是「只有 normal 拿到 tick」 | `testPanelFrameIsNotOnlyForNormal` | 紅 |
 | SC-05 | 讀 `DashboardView.swift` | 找 Picker | `ForEach(TC002AnimationStyle.allCases` 並綁設定 | `testPickerListsAllStyles` | 綠 |
 | SE-04（更新） | 既有動畫測試 | raw value、title | 四個（只比字串，現有原始碼也能編譯） | `testStyleCasesAndTitles`（`Tests/TC002AnimationVerification`） | 紅 |
+| RD-01 | 7 狀態 × 兩邊 | 解碼 payload 的燈 GIF | 有亮點的幀都寬高相等，且左右、上下、對角對稱 | `testMeterLampsAreRound` | 紅（實機回饋後新增） |
+| RD-02 | 圖示待命、生成中 | 解碼 | 待命每幀對稱；生成中四幀合起來對稱且寬高相等 | `testIconCirclesAreRound` | 綠 |
+| RD-03 | 用量 100% | 比對燈的範圍與 draw、label | 不重疊 | `testMeterLampsDoNotOverlap` | 綠 |
 
 原始碼檢查的寫法限制（`//` 註解不算）：`rectangles(...)` 呼叫的參數裡不可有括號；傳 label 的 y 時寫 `label.rect[1]`。
 
@@ -122,6 +125,8 @@ TC002PayloadBuilder.makePayload(...)  // 簽章不變
 `./scripts/verify.sh`。最後兩個步驟（動畫樣式、顯示模式）即使前者失敗也都會跑，任一失敗則整體失敗。
 
 紅燈階段用過的 `PendingStubs/` 與 `verify.sh` 的 fallback 已在實作完成後移除。
+
+實機回饋後，儀表狀態燈由 4×5（位置 [15,T+1]）改為 7×7 正圓（位置 [14,T]，T=0／9）。
 
 ## 手動驗收
 

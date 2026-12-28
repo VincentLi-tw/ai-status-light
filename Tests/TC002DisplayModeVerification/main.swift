@@ -208,7 +208,9 @@ func art(_ rows: [String], _ color: String) -> [String] {
     rows.flatMap { row in row.map { $0 == "#" ? color : black } }
 }
 
-let lampShape = [".##.", "####", "####", "####", ".##."]
+let lampShape = [
+    "..###..", ".#####.", "#######", "#######", "#######", ".#####.", "..###.."
+]
 
 func lampPictures(_ state: ActivityState) -> [Picture] {
     func lamp(_ color: String, _ ms: Int) -> Picture { Picture(pixels: art(lampShape, color), milliseconds: ms) }
@@ -294,7 +296,7 @@ struct Layout {
 }
 
 let meterLayout = Layout(
-    style: .meter, size: (4, 5), positions: ([15, 1], [15, 10]),
+    style: .meter, size: (7, 7), positions: ([14, 0], [14, 9]),
     divider: [0, 7, 51, 7, "#202020"],
     labels: [("GPT", [0, 1, 13, 5]), ("CLD", [0, 10, 13, 5])],
     pictures: lampPictures
@@ -498,7 +500,7 @@ func testContractArtworkIsConsistent() throws {
     ] {
         try require(rows.count == 9 && rows.allSatisfy { $0.count == 9 }, "\(state) is not 9 x 9")
     }
-    try require(lampShape.count == 5 && lampShape.allSatisfy { $0.count == 4 }, "lamp is not 4 x 5")
+    try require(lampShape.count == 7 && lampShape.allSatisfy { $0.count == 7 }, "lamp is not 7 x 7")
     let all = (0..<9).flatMap { y in (0..<9).map { x in (x, y) } }
     for (x, y) in all {
         let owners = quadrants.filter { $0.contains(x, y) }.count
@@ -988,7 +990,82 @@ func testPickerListsAllStyles() throws {
 
 // MARK: - Test harness
 
+// MARK: - Round symbols
+
+/// Checked on the GIFs the payload actually carries, not on the contract above:
+/// the lit pixels of all frames together must fill a square and mirror left to
+/// right, top to bottom and across the diagonal.
+func checkRound(_ layout: Layout, _ roundStates: [ActivityState]) throws {
+    var problems: [String] = []
+    for state in roundStates {
+        for app in AIApp.allCases {
+            let position = app == .chatGPT ? layout.positions.gpt : layout.positions.claude
+            let decoded = try gif(
+                try payload(Scenario(gpt: state, claude: state), style: layout.style), at: position
+            )
+            var lit: Set<[Int]> = []
+            for frame in decoded.frames {
+                let points = frame.pixels.indices
+                    .filter { frame.pixels[$0] != black }
+                    .map { [$0 % decoded.width, $0 / decoded.width] }
+                if points.isEmpty { continue } // the dark half of a blink
+                lit.formUnion(points)
+                let problem = roundProblem(Set(points), exactSymmetry: state != .generating)
+                if let problem { problems.append("\(state) \(app): \(problem)") }
+            }
+            if let problem = roundProblem(lit, exactSymmetry: true) {
+                problems.append("\(state) \(app) (all frames): \(problem)")
+            }
+        }
+    }
+    try requireNone(problems, "\(layout.style) symbols are not round")
+}
+
+func roundProblem(_ points: Set<[Int]>, exactSymmetry: Bool) -> String? {
+    let xs = points.map { $0[0] }, ys = points.map { $0[1] }
+    guard let left = xs.min(), let right = xs.max(), let top = ys.min(), let bottom = ys.max() else {
+        return "nothing is lit"
+    }
+    if right - left != bottom - top { return "\(right - left + 1)x\(bottom - top + 1) is not square" }
+    guard exactSymmetry else { return nil }
+    for point in points {
+        let dx = point[0] - left, dy = point[1] - top, side = right - left
+        for (x, y) in [(side - dx, dy), (dx, side - dy), (dy, dx)]
+        where !points.contains([left + x, top + y]) {
+            return "(\(point[0]),\(point[1])) has no mirror pixel"
+        }
+    }
+    return nil
+}
+
+func testMeterLampsAreRound() throws { try checkRound(meterLayout, states) }
+func testIconCirclesAreRound() throws { try checkRound(iconLayout, [.idle, .generating]) }
+
+/// A lamp stays clear of the label text, the usage bars and the divider.
+func testMeterLampsDoNotOverlap() throws {
+    let scenario = Scenario(gpt: .idle, claude: .idle, gptPercent: (100, 100), claudePercent: (100, 100))
+    let result = try payload(scenario, style: .meter)
+    let drawing = try rasterize(try drawCommands(result))
+    let labels = try unwrap(result["text"] as? [[String: Any]], "no text")
+        .compactMap { $0["rect"] as? [Int] }
+    for position in [meterLayout.positions.gpt, meterLayout.positions.claude] {
+        let decoded = try gif(result, at: position)
+        for y in position[1]..<(position[1] + decoded.height) {
+            for x in position[0]..<(position[0] + decoded.width) {
+                try require(drawing[x, y] == black, "lamp covers a bar or divider at (\(x),\(y))")
+                try require(
+                    !labels.contains { x >= $0[0] && x < $0[0] + $0[2] && y >= $0[1] && y < $0[1] + $0[3] },
+                    "lamp covers a label at (\(x),\(y))"
+                )
+            }
+        }
+    }
+}
+
 let tests: [(String, () throws -> Void)] = [
+    ("RD-01 testMeterLampsAreRound", testMeterLampsAreRound),
+    ("RD-02 testIconCirclesAreRound", testIconCirclesAreRound),
+    ("RD-03 testMeterLampsDoNotOverlap", testMeterLampsDoNotOverlap),
     ("HR-01 testDecoderMatchesImageIOOnExistingGIFs", testDecoderMatchesImageIOOnExistingGIFs),
     ("HR-02 testDecoderMatchesImageIOOnLargeGIF", testDecoderMatchesImageIOOnLargeGIF),
     ("HR-03 testDecoderRejectsBrokenGIFs", testDecoderRejectsBrokenGIFs),
