@@ -12,6 +12,8 @@
 - 狀態改變時，以 HTTP POST 傳給 ESP32
 - 透過原廠 HTTP API 直接控制 Ulanzi TC002，不需要 MQTT broker 或 ESP32
 - 在 TC002 上建立 `ai_status` Custom App，同時顯示 GPT／Claude 狀態
+- TC002 待命畫面使用 GPT 綠色結形標誌與會眨眼、揮手的橘色 Claw 小吉祥物，而非單純白色狀態點
+- App 內建 52 × 16 像素風格預覽，可分別模擬兩邊狀態後套用到 TC002
 - 生成中、等待操作、完成與錯誤使用內嵌 GIF，由 TC002 本機循環，不會逐格串流
 - 測試 TC002 連線、同步目前狀態、顯示測試動畫及遠端切換畫面
 - 支援常見的中英文按鈕文字
@@ -29,7 +31,7 @@
 ```sh
 chmod +x scripts/make-app.sh
 ./scripts/make-app.sh
-open "dist/AI Status Light.app"
+open "dist/TEST AI Status Light.app"
 ```
 
 第一次啟動後，按「開啟權限設定」，在「系統設定 → 隱私權與安全性 → 輔助使用」允許 AI Status Light。若狀態沒有立即更新，關閉再重新開啟 App。
@@ -55,7 +57,7 @@ TC002 輸出只包含 App 名稱、狀態、像素色彩與內嵌動畫，不包
 | 狀態 | TC002 顯示 |
 |---|---|
 | 未開啟 | 深灰 |
-| 待命 | 白色 |
+| 待命 | GPT 綠色結形標誌／橘色 Claw 小吉祥物，搭配淡綠狀態點 |
 | 生成中 | 藍色呼吸動畫 |
 | 等待操作 | 黃色閃爍 |
 | 已完成 | 綠色成功動畫，6 秒後回到待命 |

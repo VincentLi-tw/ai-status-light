@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="${0:A:h:h}"
 DIST_DIR="$PROJECT_DIR/dist"
-APP_DIR="$DIST_DIR/AI Status Light.app"
+APP_DIR="$DIST_DIR/TEST AI Status Light.app"
 
 cd "$PROJECT_DIR"
 swift build -c release
@@ -17,7 +17,7 @@ codesign \
   --force \
   --deep \
   --sign - \
-  --requirements '=designated => identifier "tw.vincent.ai-status-light"' \
+  --requirements '=designated => identifier "tw.vincent.ai-status-light.test"' \
   "$APP_DIR"
 
 echo "$APP_DIR"

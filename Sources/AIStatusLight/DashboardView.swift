@@ -27,6 +27,7 @@ struct DashboardView: View {
                 chatGPTUsagePanel
                 claudeUsagePanel
                 tc002Panel
+                TC002PreviewPanel()
                 webhookPanel
 
                 Text("本機狀態同時寫入 /tmp/ai-status-light.json")

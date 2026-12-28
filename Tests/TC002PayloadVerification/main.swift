@@ -29,16 +29,25 @@ do {
     let mixedImages = mixed["image"] as? [[String: Any]] ?? []
     let mixedDraw = mixed["draw"] as? [[String: Any]] ?? []
     let mixedText = mixed["text"] as? [[String: Any]] ?? []
-    try require(mixedImages.count == 1, "Generating + idle should use one GIF")
+    try require(mixedImages.count == 2, "Generating GPT + idle Claw should use two GIFs")
     try require(
         (mixedImages[0]["data"] as? String)?.hasPrefix("data:image/gif;base64,") == true,
         "Animated indicator must be an embedded GIF"
     )
     try require(
-        mixedText.compactMap { $0["content"] as? String } == ["GPT", "CLAUDE"],
-        "Both labels must be present"
+        mixedText.compactMap { $0["content"] as? String } == ["GPT", "CLAW"],
+        "Both brand labels must be present"
     )
-    try require(mixedDraw.count == 2, "Static indicator and divider must be drawn")
+    try require(mixedDraw.count <= 32, "Pixel artwork must fit TC002's draw-command limit")
+    guard let idleClaw = mixedImages.first(where: {
+        ($0["position"] as? [Int]) == [31, 7]
+    }),
+    let dataURL = idleClaw["data"] as? String,
+    let encoded = dataURL.split(separator: ",", maxSplits: 1).last,
+    let decoded = Data(base64Encoded: String(encoded)) else {
+        throw VerificationError.failed("Idle Claw animation must be a decodable embedded GIF")
+    }
+    try require(decoded.starts(with: Data("GIF8".utf8)), "Idle Claw animation must be a GIF")
 
     let animated = try decodedPayload(chatGPT: .needsAttention, claude: .error)
     let animatedImages = animated["image"] as? [[String: Any]] ?? []
@@ -51,8 +60,8 @@ do {
     let staticDraw = staticPayload["draw"] as? [[String: Any]] ?? []
     let serialized = try JSONSerialization.data(withJSONObject: staticDraw)
     let staticText = String(data: serialized, encoding: .utf8) ?? ""
-    try require(staticText.contains("#A000FF"), "Inaccessible must be purple")
-    try require(staticText.contains("#101010"), "Not running must be dark")
+    try require(staticText.contains("#6E43A3"), "Inaccessible GPT mark must be purple")
+    try require(staticText.contains("#6B3B20"), "Not-running Claw must be dim orange")
 
     let now = Date()
     let usageReadings = [
@@ -70,7 +79,7 @@ do {
     }
     let usageImages = usagePayload["image"] as? [[String: Any]] ?? []
     let usageDraw = usagePayload["draw"] as? [[String: Any]] ?? []
-    try require(usageImages.count == 1, "GPT icon/animation must stay full size next to usage bars")
+    try require(usageImages.count == 2, "GPT and idle Claw animations must stay full size next to usage bars")
     try require(usageDraw.count <= 32, "TC002 supports at most 32 draw commands")
     let usageSerialized = try JSONSerialization.data(withJSONObject: usageDraw)
     let usageText = String(data: usageSerialized, encoding: .utf8) ?? ""

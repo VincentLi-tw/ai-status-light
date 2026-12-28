@@ -9,6 +9,7 @@ cd "$PROJECT_DIR"
 
 swiftc \
   Sources/AIStatusLight/Models.swift \
+  Sources/AIStatusLight/TC002Artwork.swift \
   Sources/AIStatusLight/TC002PayloadBuilder.swift \
   Tests/TC002PayloadVerification/main.swift \
   -o "$VERIFICATION_DIR/tc002-payload-tests"

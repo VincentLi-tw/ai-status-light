@@ -1,6 +1,10 @@
 import Foundation
 
 enum TC002PayloadBuilder {
+    // Redesigned 17 × 9, three-frame Claw animation matching TC002Artwork's
+    // rounder mascot (round ears, blinking eyes, waving arm). Rendered from
+    // this project's own pixel data, not a copied third-party or Anthropic GIF.
+    private static let idleClawAnimation = "data:image/gif;base64,R0lGODlhEQAJAIEAAOZ+LrlRIAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAIgAAACwAAAAAEQAJAAAINQAFCAQAQKBBAQQPDiTIsGFCgw4jOkRYkGLDhQ8lThyIUeLBghovcgzJUGGAAAJOClSpUmBAACH5BAAiAAAALAMAAAAOAAQAgeZ+LrlRIAAAAAAAAAgYAAEAEECwoECCAhMqVChgocOECB8yFBAQACH5BAAiAAAALAMAAAAOAAYAgeZ+LrlRIAAAAAAAAAggAAEAEECwoMCCAgQqXHiQIMOHAw0ydBgR4sKEFhVSDAgAOw=="
     private static let animations: [ActivityState: String] = [
         .generating: "data:image/gif;base64,R0lGODlhCQAJAIEAAAAaMwAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQIEgAAACwAAAAACQAJAAAIGwADCBxIsKBBAAgLIlxIcGHCgQ4BKHxosKLBgAAh+QQIEgAAACwAAAAACQAJAIEATJkAAAAAAAAAAAAIHwADCBxIUCCAgwUPKhyosKHBhggDQIwo0SHBhQUzBgQAIfkECBIAAAAsAAAAAAkACQCBAID/AAAAAAAAAAAACB4AAwgEQFDgQIIIARxMqJChw4cQGzpcmNBgAIQGAwIAIfkECBIAAAAsAAAAAAkACQCBAEyZAAAAAAAAAAAACB8AAwgcSFAggIMFDyocqLChwYYIA0CMKNEhwYUFMwYEADs=",
         .needsAttention: "data:image/gif;base64,R0lGODlhCQAJAIEAAP+wAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQIKgAAACwAAAAACQAJAAAIHgADCARAUOBAgggBHEyokKHDhxAbOlyY0GAAhAYDAgAh+QQIGgAAACwAAAAACQAJAIEAAAAAAAAAAAAAAAAIEQABCBxIsKDBgwgTKlzIcGBAADs=",
@@ -18,21 +22,15 @@ enum TC002PayloadBuilder {
         let chatGPTState = states[.chatGPT] ?? .notRunning
         let claudeState = states[.claude] ?? .notRunning
 
-        let text: [[String: Any]] = [
-            label("GPT", rect: [0, 0, 26, 6]),
-            label("CLAUDE", rect: [26, 0, 26, 6])
-        ]
+        let text = TC002Artwork.labels().map { label($0.content, rect: $0.rect) }
         var image: [[String: Any]] = []
-        var draw: [[String: Any]] = [
-            ["dl": [25, 0, 25, 15, "#202020"]]
-        ]
+        var draw = TC002Artwork.rectangles(chatGPT: chatGPTState, claude: claudeState).map(drawCommand)
 
         appendIndicator(
             state: chatGPTState,
-            centerX: 13,
             imageX: 9,
             image: &image,
-            draw: &draw
+            app: .chatGPT
         )
         if let chatGPTUsage {
             appendUsageBars(fiveHour: chatGPTUsage.fiveHour, weekly: chatGPTUsage.weekly, xOffset: 0, draw: &draw)
@@ -40,10 +38,9 @@ enum TC002PayloadBuilder {
 
         appendIndicator(
             state: claudeState,
-            centerX: 39,
             imageX: 35,
             image: &image,
-            draw: &draw
+            app: .claude
         )
         if let claudeUsage {
             // Right-aligned (47/50) instead of mirroring GPT's left margin --
@@ -73,22 +70,27 @@ enum TC002PayloadBuilder {
 
     private static func appendIndicator(
         state: ActivityState,
-        centerX: Int,
         imageX: Int,
         image: inout [[String: Any]],
-        draw: inout [[String: Any]]
+        app: AIApp
     ) {
+        if app == .claude, state == .idle {
+            image.append([
+                "data": idleClawAnimation,
+                "position": [31, 7]
+            ])
+            return
+        }
         if let animation = animations[state] {
             image.append([
                 "data": animation,
                 "position": [imageX, 7]
             ])
-            return
         }
+    }
 
-        draw.append([
-            "dfc": [centerX, 11, 3, staticColor(for: state)]
-        ])
+    private static func drawCommand(_ rect: TC002PixelRect) -> [String: Any] {
+        ["df": [rect.x, rect.y, rect.width, rect.height, rect.color]]
     }
 
     /// Two vertical usage bars (5-hour, then weekly) drawn in the left margin
@@ -130,15 +132,4 @@ enum TC002PayloadBuilder {
         }
     }
 
-    private static func staticColor(for state: ActivityState) -> String {
-        switch state {
-        case .notRunning: return "#101010"
-        case .idle: return "#FFFFFF"
-        case .generating: return "#0080FF"
-        case .needsAttention: return "#FFB000"
-        case .completed: return "#00FF66"
-        case .error: return "#FF2020"
-        case .inaccessible: return "#A000FF"
-        }
-    }
 }

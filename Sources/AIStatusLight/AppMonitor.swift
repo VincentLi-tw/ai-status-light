@@ -312,6 +312,15 @@ final class AppMonitor: ObservableObject {
         publishToTC002(readings: testReadings, switchAfterUpdate: true)
     }
 
+    func sendTC002Preview(chatGPT: ActivityState, claude: ActivityState) {
+        let now = Date()
+        let previewReadings = [
+            AppReading(app: .chatGPT, state: chatGPT, processIdentifier: nil, observedAt: now),
+            AppReading(app: .claude, state: claude, processIdentifier: nil, observedAt: now)
+        ]
+        publishToTC002(readings: previewReadings, switchAfterUpdate: true)
+    }
+
     func switchToTC002App() {
         let baseURL = tc002BaseURL
         let appName = tc002AppName
