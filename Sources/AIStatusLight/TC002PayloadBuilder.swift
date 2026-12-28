@@ -25,6 +25,19 @@ enum TC002PayloadBuilder {
 
         let text = TC002Artwork.labels(style: style).map { label($0.content, rect: $0.rect) }
         var image: [[String: Any]] = []
+        if style == .meter || style == .icon {
+            return try makeSpritePayload(
+                states: [(.chatGPT, chatGPTState), (.claude, claudeState)],
+                usage: [
+                    .chatGPT: chatGPTUsage.map { ($0.fiveHour, $0.weekly) },
+                    .claude: claudeUsage.map { ($0.fiveHour, $0.weekly) }
+                ],
+                text: text,
+                duration: duration,
+                style: style
+            )
+        }
+
         var draw: [[String: Any]]
         switch style {
         case .normal:
@@ -33,6 +46,8 @@ enum TC002PayloadBuilder {
             draw = TC002Artwork
                 .rectangles(chatGPT: chatGPTState, claude: claudeState, style: .mascot)
                 .map(drawCommand)
+        case .meter, .icon:
+            draw = [] // handled above
         }
 
         appendIndicator(
@@ -59,6 +74,41 @@ enum TC002PayloadBuilder {
             // Right-aligned (47/50) instead of mirroring GPT's left margin --
             // "CLAUDE" is wide enough that the left edge collided with the text.
             appendUsageBars(fiveHour: claudeUsage.fiveHour, weekly: claudeUsage.weekly, xOffset: 47, draw: &draw)
+        }
+
+        let payload: [String: Any] = [
+            "duration": duration,
+            "text": text,
+            "image": image,
+            "draw": draw
+        ]
+        return try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+    }
+
+    /// The meter and icon styles: one GIF per service, and draw commands only
+    /// for the divider and the usage bars.
+    private static func makeSpritePayload(
+        states: [(AIApp, ActivityState)],
+        usage: [AIApp: (UsageWindow, UsageWindow)?],
+        text: [[String: Any]],
+        duration: Int,
+        style: TC002AnimationStyle
+    ) throws -> Data {
+        let divider = style == .meter ? [0, 7, 51, 7] : [25, 0, 25, 15]
+        var draw: [[String: Any]] = [["dl": divider.map { $0 as Any } + ["#202020"]]]
+        var image: [[String: Any]] = []
+
+        for (app, state) in states {
+            let sprite = TC002Artwork.sprite(for: state, style: style)
+            let position = TC002Artwork.spritePosition(app: app, style: style)
+            image.append([
+                "data": TC002GIF.dataURL(width: sprite.width, height: sprite.height, frames: sprite.frames),
+                "position": [position.x, position.y]
+            ])
+            let windows = usage[app] ?? nil
+            draw += TC002Artwork
+                .usageBars(style: style, app: app, fiveHour: windows?.0, weekly: windows?.1)
+                .map(drawCommand)
         }
 
         let payload: [String: Any] = [
@@ -139,15 +189,7 @@ enum TC002PayloadBuilder {
         let filledHeight = max(clamped > 0 ? 1 : 0, trackHeight * clamped / 100)
         guard filledHeight > 0 else { return }
         let filledTop = trackTop + trackHeight - filledHeight
-        draw.append(["df": [x, filledTop, 2, filledHeight, barColor(percentUsed: clamped)]])
-    }
-
-    private static func barColor(percentUsed: Int) -> String {
-        switch percentUsed {
-        case ..<70: return "#1D9E75"
-        case 70..<90: return "#EF9F27"
-        default: return "#E24B4A"
-        }
+        draw.append(["df": [x, filledTop, 2, filledHeight, TC002Artwork.usageColor(percentUsed: clamped)]])
     }
 
 }

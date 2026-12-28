@@ -76,7 +76,7 @@ AppMonitor: @Published var tc002AnimationStyle: TC002AnimationStyle
 | SE-01 | 暫存目錄內的獨立 suite，空的 | 讀 `style` | `.normal`，不寫入值 | `testSettingsDefaultIsNormal` | 紅 |
 | SE-02 | 獨立 suite | 依序寫 mascot、normal、mascot，每次用新實例讀 | 存 raw value 於 `tc002AnimationStyle`；讀回一致 | `testSettingsPersist` | 紅 |
 | SE-03 | 獨立 suite | 寫入空字串、大小寫錯、前置空白、Int、Bool、Data、Array | 都讀成 `.normal` | `testSettingsUnknownValuesAreNormal` | 紅 |
-| SE-04 | 無 | 讀 `allCases`、raw value、title | `normal`、`mascot`；普通、吉祥物 | `testStyleCasesAndTitles` | 紅 |
+| SE-04 | 無 | 讀 `allCases`、raw value、title | 前兩個為 `normal`、`mascot`（後續新增見 `display-modes.md`）；普通、吉祥物、儀表、圖示 | `testStyleCasesAndTitles` | 紅 |
 | NP-01 | 全部組合 | `style: .normal` 對照 legacy | JSON 全等 | `testNormalPayloadMatchesLegacyForAllCombinations` | 紅 |
 | NP-02 | 用量掃描 | 同上 | JSON 全等 | `testNormalPayloadMatchesLegacyUsageSweep` | 紅 |
 | NP-03 | 全部組合 | 不傳 `style` | 等於 legacy（預設為普通） | `testNormalIsTheDefaultStyle` | 紅 |

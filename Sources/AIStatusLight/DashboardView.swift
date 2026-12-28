@@ -82,7 +82,7 @@ struct DashboardView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(maxWidth: 260)
+            .frame(maxWidth: 380)
 
             HStack(spacing: 10) {
                 Circle()

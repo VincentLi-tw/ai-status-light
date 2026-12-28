@@ -6,11 +6,17 @@ enum TC002AnimationStyle: String, CaseIterable {
     case normal
     /// The GPT knot and the Claw mascot.
     case mascot
+    /// One row per service: a status lamp and long usage bars.
+    case meter
+    /// A large status symbol per service.
+    case icon
 
     var title: String {
         switch self {
         case .normal: return "普通"
         case .mascot: return "吉祥物"
+        case .meter: return "儀表"
+        case .icon: return "圖示"
         }
     }
 }
