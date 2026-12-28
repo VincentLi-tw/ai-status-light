@@ -24,7 +24,7 @@
 - 根節點找不到輸入框時，改用 Accessibility hit-test 找 Electron WebArea
 - 以 Claude Code 與 Codex 官方 lifecycle hooks 回報工作中、等待操作、完成與錯誤（需在 App 內按「安裝」，見「狀態 hooks」）
 - 未安裝 hooks 時，讀取 Codex 本機 session 記錄的回合事件判斷工作中、完成與中斷
-- 顯示 ChatGPT／Claude 的 5 小時與週用量百分比，App 視窗與 TC002 都會畫成用量條，不需要打開任何用量畫面
+- 顯示 ChatGPT／Claude 的 5 小時與週用量百分比（含資料來源與過期標示），App 視窗與 TC002 都會畫成用量條，不需要打開任何用量畫面
 
 ## 執行 Mac App
 
@@ -101,12 +101,13 @@ TC002 輸出只包含 App 名稱、狀態、像素色彩與內嵌動畫，不包
 
 在 TC002 上，GPT／CLAUDE 各自那半邊最左側會多兩條垂直用量條（5 小時、週額度，由下往上填色，綠／黃／紅對應嚴重度），狀態燈本身大小不變。App 視窗裡的「ChatGPT 用量」「Claude 用量」面板顯示同樣的資料，附上百分比與重置時間。
 
-兩邊的用量都不透過打開任何用量畫面取得：
+用量來自各家官方工具，App 不讀取 Claude 的任何憑證，查詢也不花費額度。面板會顯示資料來源與更新時間；超過 20 分鐘沒更新或視窗已過重置時間會標示「資料已過期」，查詢失敗會寫出原因。
 
-- **ChatGPT**：背景讀取 `~/.codex/auth.json`（ChatGPT 桌面版自己寫的本機憑證），呼叫其內部用量端點，純讀取、不花費任何額度，每 2 分鐘更新一次。
-- **Claude**：背景讀取 macOS 鑰匙圈裡 Claude Code 已存的 OAuth token（服務名稱 `Claude Code-credentials`），對 API 發一個 `max_tokens: 1` 的最小訊息，從回應的 `anthropic-ratelimit-unified-*` header 讀出用量。這個查詢本身會花掉一點點你的額度，所以只每 10 分鐘查一次。第一次執行時 macOS 會跳出鑰匙圈存取權限對話框，請選「永久允許」。
+- **ChatGPT**：每 2 分鐘啟動 `codex app-server`，呼叫 `account/rateLimits/read`。失敗時才退回後備：讀取 `~/.codex/auth.json`，呼叫非官方的 `wham/usage` 端點。
+- **Claude（主要）**：Claude Code statusline 傳入的 `rate_limits`。需在 App 內按「安裝橋接」，只支援訂閱帳號，且要有回應後才有資料。
+- **Claude（補充）**：橋接沒有 10 分鐘內的資料時，執行 `claude -p /usage --safe-mode --no-session-persistence`（至少間隔 15 分鐘，「重新整理」按鈕不受限）。解析的是給人看的文字，Claude Code 改版後可能需要調整；舊版沒有 `--safe-mode` 時會顯示指令執行失敗。
 
-兩者都是非官方機制，仰賴各家桌面版目前的本機憑證存放方式與回應格式，未來版本更新後可能失效。
+**statusline 橋接**會做的事：把 `~/.claude/settings.json` 的 `statusLine.command` 換成 `~/Library/Application Support/AI Status Light/statusline-bridge.sh`。腳本只把 `rate_limits` 與擷取時間寫到同一資料夾的 `claude-rate-limits.json`（權限 0600），再用相同的輸入執行你原本的 statusline 指令。「移除橋接」會還原原本的設定；安裝與移除時 JSON 的欄位順序與縮排可能改變。
 
 ## ESP32 提示燈
 

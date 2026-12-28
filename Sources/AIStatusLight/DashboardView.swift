@@ -110,48 +110,106 @@ struct DashboardView: View {
         .opacity(monitor.tc002Enabled ? 1 : 0.55)
     }
 
-    @ViewBuilder
     private var chatGPTUsagePanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("ChatGPT 用量")
-                .font(.headline)
+            usageHeader("ChatGPT 用量") { monitor.refreshChatGPTUsage() }
 
             if let usage = monitor.chatGPTUsage {
-                UsageBarRow(title: "5 小時額度", window: usage.fiveHour)
-                UsageBarRow(title: "週額度", window: usage.weekly)
-                Text("更新於 \(usage.fetchedAt.formatted(date: .omitted, time: .standard))")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                UsageBarRow(title: "5 小時額度", window: usage.fiveHour, fetchedAt: usage.fetchedAt)
+                UsageBarRow(title: "週額度", window: usage.weekly, fetchedAt: usage.fetchedAt)
+                usageFooter(
+                    source: usage.source,
+                    fetchedAt: usage.fetchedAt,
+                    stale: UsageFreshness.isStale(
+                        fiveHour: usage.fiveHour, weekly: usage.weekly,
+                        fetchedAt: usage.fetchedAt, now: Date()
+                    )
+                )
             } else {
-                Text("尚未取得用量，需要 ChatGPT 桌面版登入過（讀取 ~/.codex/auth.json）。")
+                Text("尚未取得用量")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            errorLine(monitor.chatGPTUsageError)
         }
         .padding(14)
         .background(.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    @ViewBuilder
     private var claudeUsagePanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Claude 用量")
-                .font(.headline)
+            usageHeader("Claude 用量") { monitor.refreshClaudeUsage(manual: true) }
 
             if let usage = monitor.claudeUsage {
-                UsageBarRow(title: "5 小時額度", window: usage.fiveHour)
-                UsageBarRow(title: "週額度", window: usage.weekly)
-                Text("更新於 \(usage.fetchedAt.formatted(date: .omitted, time: .standard)) · 每 10 分鐘檢查一次（每次會花一點點額度）")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                UsageBarRow(title: "5 小時額度", window: usage.fiveHour, fetchedAt: usage.fetchedAt)
+                UsageBarRow(title: "週額度", window: usage.weekly, fetchedAt: usage.fetchedAt)
+                usageFooter(
+                    source: usage.source,
+                    fetchedAt: usage.fetchedAt,
+                    stale: UsageFreshness.isStale(
+                        fiveHour: usage.fiveHour, weekly: usage.weekly,
+                        fetchedAt: usage.fetchedAt, now: Date()
+                    )
+                )
             } else {
-                Text("尚未取得用量，需要 Claude Code 登入過（讀取 macOS 鑰匙圈裡的 Claude Code-credentials）。")
+                Text("尚未取得用量")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            errorLine(monitor.claudeUsageError)
+
+            Divider()
+            HStack {
+                Text(monitor.claudeBridgeInstalled
+                    ? "statusline 橋接已安裝，Claude Code 回應時即時更新用量。"
+                    : "安裝 statusline 橋接可即時更新用量。會修改 ~/.claude/settings.json，原有的 statusline 照常顯示，可隨時移除。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if monitor.claudeBridgeInstalled {
+                    Button("移除橋接") { monitor.removeClaudeBridge() }
+                } else {
+                    Button("安裝橋接") { monitor.installClaudeBridge() }
+                }
+            }
+            errorLine(monitor.claudeBridgeError)
         }
         .padding(14)
         .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func usageHeader(_ title: String, refresh: @escaping () -> Void) -> some View {
+        HStack {
+            Text(title)
+                .font(.headline)
+            Spacer()
+            Button("重新整理", action: refresh)
+                .controlSize(.small)
+        }
+    }
+
+    private func usageFooter(source: UsageSource, fetchedAt: Date, stale: Bool) -> some View {
+        let name: String
+        switch source {
+        case .statusline: name = "Claude Code statusline"
+        case .claudeCLI: name = "claude /usage"
+        case .codexAppServer: name = "codex app-server"
+        case .whamAPI: name = "wham/usage（後備）"
+        case .unknown: name = "未知"
+        }
+        let time = fetchedAt.formatted(date: .abbreviated, time: .shortened)
+        return Text("來源：\(name) · 更新於 \(time)\(stale ? " · 資料已過期" : "")")
+            .font(.caption2)
+            .foregroundStyle(stale ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
+    }
+
+    @ViewBuilder
+    private func errorLine(_ message: String?) -> some View {
+        if let message {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
     }
 
     private var tc002Ready: Bool {
@@ -293,6 +351,14 @@ private struct StatusCard: View {
 private struct UsageBarRow: View {
     let title: String
     let window: UsageWindow
+    let fetchedAt: Date
+
+    /// A reset time equal to the fetch time means the source gave none.
+    private var resetLabel: String {
+        if window.resetsAt == fetchedAt { return "重置時間未知" }
+        if window.resetsAt < Date() { return "已過重置時間" }
+        return "\(Self.chineseRelativeReset(window.resetsAt))後重置"
+    }
 
     private var barColor: Color {
         switch window.percentUsed {
@@ -319,7 +385,7 @@ private struct UsageBarRow: View {
                 Text(title)
                     .font(.subheadline)
                 Spacer()
-                Text("已使用 \(window.percentUsed)% · \(Self.chineseRelativeReset(window.resetsAt))後重置")
+                Text("已使用 \(window.percentUsed)% · \(resetLabel)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

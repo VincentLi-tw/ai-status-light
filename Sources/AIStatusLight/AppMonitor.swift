@@ -41,6 +41,10 @@ final class AppMonitor: ObservableObject {
     @Published private(set) var tc002IsBusy = false
     @Published private(set) var chatGPTUsage: ChatGPTUsage?
     @Published private(set) var claudeUsage: ClaudeUsage?
+    @Published private(set) var chatGPTUsageError: String?
+    @Published private(set) var claudeUsageError: String?
+    @Published private(set) var claudeBridgeInstalled = false
+    @Published private(set) var claudeBridgeError: String?
 
     private static let webhookKey = "statusWebhookURL"
     private static let tc002EnabledKey = "tc002Enabled"
@@ -68,14 +72,25 @@ final class AppMonitor: ObservableObject {
         legacyFileURL: DiagnosticsWriter.defaultLegacyFileURL
     )
     private let tc002Client = TC002Client()
-    private let chatGPTUsageFetcher = ChatGPTUsageFetcher()
-    private let claudeUsageFetcher = ClaudeUsageFetcher()
+    private let claudeBridge = ClaudeStatuslineBridge(
+        settingsURL: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".claude/settings.json"),
+        supportDirectory: AppMonitor.supportDirectory
+    )
+    private var claudeAccumulator = ClaudeUsageAccumulator()
+    private var lastClaudeCLIAttempt: Date?
+    private var claudeCLIRunning = false
     private var timer: Timer?
     private var usageTimer: Timer?
     private var claudeUsageTimer: Timer?
     private var tc002Task: Task<Void, Never>?
     private var usageTask: Task<Void, Never>?
     private var claudeUsageTask: Task<Void, Never>?
+
+    private static var supportDirectory: URL {
+        DiagnosticsWriter.defaultRootURL
+            .appendingPathComponent(DiagnosticsWriter.directoryName, isDirectory: true)
+    }
     private var coreStates: [AIApp: ActivityState] = [:]
     private var completedUntil: [AIApp: Date] = [:]
     private var lastPayloadSignature = ""
@@ -120,17 +135,16 @@ final class AppMonitor: ObservableObject {
         usageTimer?.tolerance = 10
         refreshChatGPTUsage()
 
-        // Checking Claude's usage spends a sliver of that same usage (it reads
-        // response headers off a real minimal API call), so this polls far
-        // less often than the free ChatGPT check.
+        // Each tick only reads the statusline bridge file; ClaudeUsagePolicy
+        // decides when the slower `claude -p /usage` is needed.
         claudeUsageTimer = Timer.scheduledTimer(
-            timeInterval: 600,
+            timeInterval: 60,
             target: self,
             selector: #selector(claudeUsageTimerFired),
             userInfo: nil,
             repeats: true
         )
-        claudeUsageTimer?.tolerance = 30
+        claudeUsageTimer?.tolerance = 10
         refreshClaudeUsage()
     }
 
@@ -146,14 +160,24 @@ final class AppMonitor: ObservableObject {
     func refreshChatGPTUsage() {
         usageTask?.cancel()
         usageTask = Task { [weak self] in
+            // Looked up each time, so installing the CLI later needs no restart.
+            let executable = await Task.detached {
+                ToolLocator.locate("codex", extraCandidates: [
+                    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+                ])
+            }.value
+            let fetcher = ChatGPTUsageFetcher(
+                appServer: CodexAppServerClient(executableURL: executable, timeout: 20)
+            )
             do {
-                guard let usage = try await self?.chatGPTUsageFetcher.fetchUsage() else { return }
-                guard !Task.isCancelled else { return }
-                self?.chatGPTUsage = usage
-                guard let self else { return }
+                let usage = try await fetcher.fetchUsage()
+                guard !Task.isCancelled, let self else { return }
+                self.chatGPTUsage = usage
+                self.chatGPTUsageError = nil
                 self.publishToTC002(readings: self.readings, switchAfterUpdate: false)
             } catch {
-                FileHandle.standardError.write("ChatGPT usage fetch failed: \(error)\n".data(using: .utf8)!)
+                guard !Task.isCancelled else { return }
+                self?.chatGPTUsageError = error.localizedDescription
             }
         }
     }
@@ -162,15 +186,68 @@ final class AppMonitor: ObservableObject {
         refreshChatGPTUsage()
     }
 
-    func refreshClaudeUsage() {
-        claudeUsageTask?.cancel()
-        claudeUsageTask = Task { [weak self] in
-            guard let usage = try? await self?.claudeUsageFetcher.fetchUsage() else { return }
-            guard !Task.isCancelled else { return }
-            self?.claudeUsage = usage
-            guard let self else { return }
-            self.publishToTC002(readings: self.readings, switchAfterUpdate: false)
+    func refreshClaudeUsage(manual: Bool = false) {
+        claudeBridgeInstalled = claudeBridge.isInstalled()
+        if let data = try? Data(contentsOf: claudeBridge.dataURL),
+           let reading = ClaudeStatuslineParser.parse(data) {
+            applyClaudeReading(reading)
         }
+
+        let now = Date()
+        let statuslineCapturedAt = claudeUsage?.source == .statusline ? claudeUsage?.fetchedAt : nil
+        guard !claudeCLIRunning, ClaudeUsagePolicy.shouldRunCLI(
+            statuslineCapturedAt: statuslineCapturedAt,
+            lastCLIAttempt: lastClaudeCLIAttempt,
+            now: now,
+            manual: manual
+        ) else { return }
+
+        lastClaudeCLIAttempt = now
+        claudeCLIRunning = true
+        let workingDirectory = Self.supportDirectory.appendingPathComponent("usage-probe")
+        claudeUsageTask = Task { [weak self] in
+            let executable = await Task.detached { ToolLocator.locate("claude") }.value
+            let fetcher = ClaudeUsageFetcher(
+                executableURL: executable, workingDirectory: workingDirectory, timeout: 60
+            )
+            do {
+                let reading = try await fetcher.fetchUsage()
+                self?.claudeUsageError = nil
+                self?.applyClaudeReading(reading)
+            } catch {
+                self?.claudeUsageError = error.localizedDescription
+            }
+            self?.claudeCLIRunning = false
+        }
+    }
+
+    private func applyClaudeReading(_ reading: ClaudeUsageReading) {
+        claudeAccumulator.apply(reading)
+        guard let usage = claudeAccumulator.usage, usage != claudeUsage else { return }
+        let numbersChanged = usage.fiveHour != claudeUsage?.fiveHour
+            || usage.weekly != claudeUsage?.weekly
+        claudeUsage = usage
+        if numbersChanged {
+            publishToTC002(readings: readings, switchAfterUpdate: false)
+        }
+    }
+
+    func installClaudeBridge() {
+        changeClaudeBridge { try claudeBridge.install() }
+    }
+
+    func removeClaudeBridge() {
+        changeClaudeBridge { try claudeBridge.uninstall() }
+    }
+
+    private func changeClaudeBridge(_ change: () throws -> Void) {
+        do {
+            try change()
+            claudeBridgeError = nil
+        } catch {
+            claudeBridgeError = error.localizedDescription
+        }
+        claudeBridgeInstalled = claudeBridge.isInstalled()
     }
 
     @objc private func claudeUsageTimerFired() {

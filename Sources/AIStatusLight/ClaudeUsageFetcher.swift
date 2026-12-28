@@ -1,104 +1,82 @@
 import Foundation
-import Security
 
-/// Reads the 5-hour/weekly Claude subscription usage via the
-/// `anthropic-ratelimit-unified-*` response headers that api.anthropic.com
-/// returns on any Messages API call made with a claude.ai OAuth token. There
-/// is no dedicated usage endpoint for this, so this sends the smallest
-/// possible message (max_tokens: 1) purely to read its response headers --
-/// each check spends a sliver of real usage, which is why this is polled on
-/// a slower cadence than the ChatGPT fetcher.
-///
-/// The OAuth token is the same one Claude Code (the CLI) already stores in
-/// the macOS Keychain under the service name "Claude Code-credentials";
-/// re-read on every fetch instead of cached, since Claude Code refreshes it
-/// in the background.
+/// Asks Claude Code itself for the subscription usage (`claude -p /usage`).
+/// It costs no quota and this app never touches Claude's credentials.
+/// `--safe-mode` keeps the user's hooks, plugins and MCP servers from running,
+/// and `AI_STATUS_LIGHT_IGNORE` tells this app's own hooks to record nothing.
 struct ClaudeUsageFetcher {
-    private let session: URLSession
+    private let executableURL: URL?
+    private let workingDirectory: URL
+    private let timeout: TimeInterval
 
-    init(session: URLSession = .shared) {
-        self.session = session
+    init(executableURL: URL?, workingDirectory: URL, timeout: TimeInterval) {
+        self.executableURL = executableURL
+        self.workingDirectory = workingDirectory
+        self.timeout = timeout
     }
 
-    enum FetchError: Error {
-        case credentialsUnavailable
-        case unexpectedResponse
+    func fetchUsage() async throws -> ClaudeUsageReading {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result { try run() })
+            }
+        }
     }
 
-    func fetchUsage() async throws -> ClaudeUsage {
-        let accessToken = try readAccessToken()
-
-        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": "claude-haiku-4-5-20251001",
-            "max_tokens": 1,
-            "messages": [["role": "user", "content": "hi"]]
-        ])
-
-        let (_, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw FetchError.unexpectedResponse
+    private func run() throws -> ClaudeUsageReading {
+        let fileManager = FileManager.default
+        guard let executableURL,
+              fileManager.isExecutableFile(atPath: executableURL.path) else {
+            throw UsageError.toolNotFound("claude")
         }
 
-        guard let fiveHourUtilization = http.value(forHTTPHeaderField: "anthropic-ratelimit-unified-5h-utilization"),
-              let fiveHourReset = http.value(forHTTPHeaderField: "anthropic-ratelimit-unified-5h-reset"),
-              let weeklyUtilization = http.value(forHTTPHeaderField: "anthropic-ratelimit-unified-7d-utilization"),
-              let weeklyReset = http.value(forHTTPHeaderField: "anthropic-ratelimit-unified-7d-reset") else {
-            throw FetchError.unexpectedResponse
-        }
-
-        return ClaudeUsage(
-            fiveHour: UsageWindow(
-                percentUsed: percent(fromUtilization: fiveHourUtilization),
-                resetsAt: date(fromEpochSeconds: fiveHourReset)
-            ),
-            weekly: UsageWindow(
-                percentUsed: percent(fromUtilization: weeklyUtilization),
-                resetsAt: date(fromEpochSeconds: weeklyReset)
-            ),
-            fetchedAt: Date()
+        // Files instead of pipes: a chatty child can never block on a full buffer.
+        let scratch = fileManager.temporaryDirectory
+            .appendingPathComponent("aisl-claude-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(
+            at: scratch, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
         )
-    }
+        defer { try? fileManager.removeItem(at: scratch) }
+        try fileManager.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
 
-    private func percent(fromUtilization value: String) -> Int {
-        let fraction = Double(value) ?? 0
-        return Int((fraction * 100).rounded())
-    }
+        let outputURL = scratch.appendingPathComponent("stdout")
+        let errorURL = scratch.appendingPathComponent("stderr")
+        fileManager.createFile(atPath: outputURL.path, contents: nil)
+        fileManager.createFile(atPath: errorURL.path, contents: nil)
 
-    private func date(fromEpochSeconds value: String) -> Date {
-        Date(timeIntervalSince1970: Double(value) ?? Date().timeIntervalSince1970)
-    }
+        var environment = ToolLocator.environment(for: executableURL)
+        environment["AI_STATUS_LIGHT_IGNORE"] = "1"
 
-    private func readAccessToken() throws -> String {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "Claude Code-credentials",
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess,
-              let data = item as? Data,
-              let auth = try? JSONDecoder().decode(ClaudeCodeCredentials.self, from: data) else {
-            throw FetchError.credentialsUnavailable
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = ["-p", "/usage", "--safe-mode", "--no-session-persistence"]
+        process.environment = environment
+        process.currentDirectoryURL = workingDirectory
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = try FileHandle(forWritingTo: outputURL)
+        process.standardError = try FileHandle(forWritingTo: errorURL)
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        do {
+            try process.run()
+        } catch {
+            throw UsageError.toolNotFound("claude")
         }
-        return auth.claudeAiOauth.accessToken
-    }
-}
 
-private struct ClaudeCodeCredentials: Decodable {
-    struct OAuth: Decodable {
-        let accessToken: String
-
-        enum CodingKeys: String, CodingKey {
-            case accessToken = "accessToken"
+        guard finished.wait(timeout: .now() + timeout) == .success else {
+            stopProcess(process, finished: finished, gracePeriod: 0)
+            throw UsageError.timedOut
         }
+
+        let output = String(decoding: (try? Data(contentsOf: outputURL)) ?? Data(), as: UTF8.self)
+        guard process.terminationStatus == 0 else {
+            let errors = String(decoding: (try? Data(contentsOf: errorURL)) ?? Data(), as: UTF8.self)
+            if output.contains("Not logged in") || errors.contains("Not logged in") {
+                throw UsageError.notSignedIn
+            }
+            throw UsageError.processFailed(process.terminationStatus)
+        }
+        return try ClaudeCLIUsageParser.parse(output, now: Date())
     }
-    let claudeAiOauth: OAuth
 }
