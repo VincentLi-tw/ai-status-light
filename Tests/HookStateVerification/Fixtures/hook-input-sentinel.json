@@ -1,0 +1,24 @@
+{
+  "tool_input": {
+    "hook_event_name": "Stop",
+    "session_id": "decoy-session",
+    "tool_name": "SENTINEL_DECOY_TOOL",
+    "notification_type": "idle_prompt",
+    "is_interrupt": true,
+    "command": "cat /Users/SENTINEL_PATH/secret.txt",
+    "file_path": "/Users/SENTINEL_PATH/薪資.xlsx"
+  },
+  "prompt": "SENTINEL_PROMPT 哨兵對話內容 \"session_id\":\"decoy-in-string\" 'quoted' $(touch SENTINEL_EXEC) `id`",
+  "cwd": "/Users/SENTINEL_CWD/project",
+  "transcript_path": "/Users/SENTINEL_TRANSCRIPT/t.jsonl",
+  "last_assistant_message": "SENTINEL_ASSISTANT",
+  "message": "SENTINEL_MESSAGE",
+  "title": "SENTINEL_TITLE",
+  "error": "SENTINEL_ERROR",
+  "tool_response": { "stdout": "SENTINEL_RESPONSE" },
+  "hook_event_name": "PreToolUse",
+  "session_id": "0f8b1c2e-1111-2222-3333-444455556666",
+  "tool_name": "Bash",
+  "notification_type": null,
+  "is_interrupt": null
+}

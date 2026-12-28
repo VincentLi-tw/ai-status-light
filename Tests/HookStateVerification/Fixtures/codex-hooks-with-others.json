@@ -1,0 +1,11 @@
+{
+  "description": "fake codex hooks",
+  "hooks": {
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "/usr/local/bin/codex-notify", "timeout": 10 }] }
+    ],
+    "SessionStart": [
+      { "matcher": "startup", "hooks": [{ "type": "command", "command": "true" }] }
+    ]
+  }
+}

@@ -24,6 +24,7 @@ struct DashboardView: View {
                 }
 
                 permissionPanel
+                HooksPanel()
                 chatGPTUsagePanel
                 claudeUsagePanel
                 tc002Panel

@@ -1,0 +1,18 @@
+{
+  "model": "opus",
+  "env": { "FAKE_FLAG": "1" },
+  "permissions": { "allow": ["Bash(ls:*)"], "deny": [] },
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/usr/local/bin/someone-else.sh", "timeout": 30, "async": true }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "echo '其他人的 hook.sh'" }] },
+      { "hooks": [{ "type": "command", "command": "/opt/other/hook.sh claude" }] }
+    ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "true" }] }
+    ],
+    "SessionStart": []
+  }
+}

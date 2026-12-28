@@ -38,8 +38,16 @@ final class AppMonitor: ObservableObject {
     private static let tc002AppNameKey = "tc002AppName"
     private static let tc002AutoSwitchKey = "tc002AutoSwitch"
     private let scanner = AccessibilityScanner()
-    private let chatGPTLocalState = ChatGPTLocalState()
-    private let claudeLocalState = ClaudeLocalState()
+    private let hookEventStore = HookEventStore(
+        directory: HookInstaller(
+            homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
+            supportDirectory: HookInstaller.defaultSupportDirectory
+        ).eventsDirectory
+    )
+    private let codexRolloutReader = CodexRolloutReader(
+        sessionsDirectory: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".codex/sessions", isDirectory: true)
+    )
     private let output = StatusOutput()
     private let diagnosticsWriter = DiagnosticsWriter(
         settings: DiagnosticsSettings(defaults: .standard),
@@ -75,6 +83,7 @@ final class AppMonitor: ObservableObject {
         diagnosticsEnabled = DiagnosticsSettings(defaults: .standard).isEnabled
         accessibilityGranted = scanner.isTrusted
         diagnosticsWriter.removeStaleFiles()
+        hookEventStore.prune(olderThan: now.addingTimeInterval(-24 * 60 * 60))
 
         timer = Timer.scheduledTimer(
             timeInterval: 1.25,
@@ -165,24 +174,23 @@ final class AppMonitor: ObservableObject {
         var nextReadings: [AppReading] = []
         var diagnostics: [DiagnosticAppReport] = []
         var completedThisRefresh = false
+        let opinions = SessionStateResolver.opinions(
+            hooks: hookEventStore.signals(),
+            rollout: codexRolloutReader.signals(now: now),
+            now: now
+        )
 
         for app in AIApp.allCases {
             let snapshot = scanner.snapshot(for: app)
-            let localChatGPTTurnInProgress = app == .chatGPT
-                && snapshot.appIsRunning
-                && chatGPTLocalState.hasInProgressTurn()
-            let localClaudeActivity = app == .claude && snapshot.appIsRunning
-                ? claudeLocalState.currentActivity()
-                : .inactive
-            let newCoreState = StateClassifier.classify(
-                snapshot,
-                localChatGPTTurnInProgress: localChatGPTTurnInProgress,
-                localClaudeWaitingForInput: localClaudeActivity.waitingForUserInput,
-                localClaudeTurnInProgress: localClaudeActivity.turnInProgress
+            // hooks > rollout > Accessibility.
+            let opinion = opinions[app] ?? SourceOpinion.none
+            let (newCoreState, suppressCompletion) = SessionStateResolver.combine(
+                opinion,
+                accessibility: StateClassifier.classify(snapshot)
             )
             let previousCoreState = coreStates[app]
 
-            if ActivityTransition.shouldShowCompletion(
+            if !suppressCompletion, ActivityTransition.shouldShowCompletion(
                 from: previousCoreState,
                 to: newCoreState
             ) {
@@ -209,14 +217,13 @@ final class AppMonitor: ObservableObject {
 
             if diagnosticsEnabled {
                 var localSignals: [DiagnosticLocalSignal] = []
-                if localChatGPTTurnInProgress {
-                    localSignals.append(.chatGPTTurnInProgress)
-                }
-                if localClaudeActivity.waitingForUserInput {
-                    localSignals.append(.claudeWaitingForInput)
-                }
-                if localClaudeActivity.turnInProgress {
-                    localSignals.append(.claudeTurnInProgress)
+                if case .active(let state) = opinion {
+                    switch (app, state) {
+                    case (.chatGPT, .generating): localSignals.append(.chatGPTTurnInProgress)
+                    case (.claude, .needsAttention): localSignals.append(.claudeWaitingForInput)
+                    case (.claude, .generating): localSignals.append(.claudeTurnInProgress)
+                    default: break
+                    }
                 }
                 diagnostics.append(DiagnosticsBuilder.makeAppReport(
                     app: app,
