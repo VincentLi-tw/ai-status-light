@@ -20,8 +20,18 @@ struct ChatGPTUsageFetcher {
     }
 
     func fetchUsage() async throws -> ChatGPTUsage {
-        if let appServer, let usage = try? await appServer.fetchUsage() {
-            return usage
+        var appServerError: Error?
+        if let appServer {
+            do {
+                return try await appServer.fetchUsage()
+            } catch {
+                appServerError = error
+            }
+        }
+        // Without credentials there is no fallback, so report why the primary
+        // source failed instead of "not signed in".
+        if let appServerError, (try? readCredentials()) == nil {
+            throw appServerError
         }
         return try await fetchFromWham()
     }

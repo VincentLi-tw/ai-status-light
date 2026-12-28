@@ -80,6 +80,7 @@ final class AppMonitor: ObservableObject {
     private var claudeAccumulator = ClaudeUsageAccumulator()
     private var lastClaudeCLIAttempt: Date?
     private var claudeCLIRunning = false
+    private var claudeCLIFailedAt: Date?
     private var timer: Timer?
     private var usageTimer: Timer?
     private var claudeUsageTimer: Timer?
@@ -216,6 +217,7 @@ final class AppMonitor: ObservableObject {
                 self?.applyClaudeReading(reading)
             } catch {
                 self?.claudeUsageError = error.localizedDescription
+                self?.claudeCLIFailedAt = Date()
             }
             self?.claudeCLIRunning = false
         }
@@ -223,6 +225,11 @@ final class AppMonitor: ObservableObject {
 
     private func applyClaudeReading(_ reading: ClaudeUsageReading) {
         claudeAccumulator.apply(reading)
+        // Newer statusline data makes an earlier CLI error obsolete.
+        if let failedAt = claudeCLIFailedAt, reading.capturedAt > failedAt {
+            claudeUsageError = nil
+            claudeCLIFailedAt = nil
+        }
         guard let usage = claudeAccumulator.usage, usage != claudeUsage else { return }
         let numbersChanged = usage.fiveHour != claudeUsage?.fiveHour
             || usage.weekly != claudeUsage?.weekly
@@ -237,7 +244,11 @@ final class AppMonitor: ObservableObject {
     }
 
     func removeClaudeBridge() {
-        changeClaudeBridge { try claudeBridge.uninstall() }
+        var restored = true
+        changeClaudeBridge { restored = try claudeBridge.uninstall() }
+        if !restored {
+            claudeBridgeError = "橋接已移除，但找不到備份，原本的 statusline 指令無法還原"
+        }
     }
 
     private func changeClaudeBridge(_ change: () throws -> Void) {

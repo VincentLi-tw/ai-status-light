@@ -54,7 +54,9 @@ enum ClaudeStatuslineParser {
 /// (warnings, hook noise, per-model weeks) are ignored.
 enum ClaudeCLIUsageParser {
     static func parse(_ text: String, now: Date) throws -> ClaudeUsageReading {
+        // Colour codes would hide the line prefixes.
         let lines = text
+            .replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
         let fiveHour = window(in: lines, prefix: "Current session:", now: now)
@@ -167,7 +169,10 @@ struct ClaudeUsageAccumulator {
     mutating func apply(_ reading: ClaudeUsageReading) {
         let acceptedFiveHour = Self.accept(reading.fiveHour, from: reading, into: &fiveHour)
         let acceptedWeekly = Self.accept(reading.weekly, from: reading, into: &weekly)
-        if acceptedFiveHour || acceptedWeekly {
+        // The bridge file is re-read every minute, so an already seen reading
+        // must not take the timestamp back from a newer one.
+        if acceptedFiveHour || acceptedWeekly,
+           reading.capturedAt >= (fetchedAt ?? .distantPast) {
             fetchedAt = reading.capturedAt
             source = reading.source
         }
@@ -176,11 +181,18 @@ struct ClaudeUsageAccumulator {
     var usage: ClaudeUsage? {
         guard let fiveHour, let weekly, let fetchedAt else { return nil }
         return ClaudeUsage(
-            fiveHour: fiveHour.window,
-            weekly: weekly.window,
+            fiveHour: Self.output(fiveHour, fetchedAt: fetchedAt),
+            weekly: Self.output(weekly, fetchedAt: fetchedAt),
             fetchedAt: fetchedAt,
             source: source
         )
+    }
+
+    /// "Reset time unknown" is encoded as `resetsAt == fetchedAt`, and has to
+    /// stay that way when the other window was updated later.
+    private static func output(_ slot: Slot, fetchedAt: Date) -> UsageWindow {
+        guard slot.window.resetsAt == slot.capturedAt else { return slot.window }
+        return UsageWindow(percentUsed: slot.window.percentUsed, resetsAt: fetchedAt)
     }
 
     private static func accept(

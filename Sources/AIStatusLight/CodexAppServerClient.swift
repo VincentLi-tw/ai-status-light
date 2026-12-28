@@ -100,7 +100,8 @@ struct CodexAppServerClient {
         } catch Connection.Closed.endOfOutput {
             try? writer.close()
             stopProcess(process, finished: finished, gracePeriod: 1)
-            throw UsageError.processFailed(process.terminationStatus)
+            let status = process.terminationStatus
+            throw status == 0 ? UsageError.unrecognizedOutput : .processFailed(status)
         } catch {
             try? writer.close()
             stopProcess(process, finished: finished, gracePeriod: 0)

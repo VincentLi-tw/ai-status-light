@@ -62,9 +62,20 @@ enum ToolLocator {
         return askLoginShell(for: name)
     }
 
+    /// Output goes to a file: reading a pipe would wait for every background
+    /// job the profile leaves behind, past the time limit.
     private static func askLoginShell(for name: String) -> URL? {
+        let fileManager = FileManager.default
+        let outputURL = fileManager.temporaryDirectory
+            .appendingPathComponent("aisl-which-\(UUID().uuidString)")
+        guard fileManager.createFile(
+            atPath: outputURL.path, contents: nil, attributes: [.posixPermissions: 0o600]
+        ), let output = try? FileHandle(forWritingTo: outputURL) else {
+            return nil
+        }
+        defer { try? fileManager.removeItem(at: outputURL) }
+
         let process = Process()
-        let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-lc", "command -v \(name)"]
         process.standardInput = FileHandle.nullDevice
@@ -77,9 +88,9 @@ enum ToolLocator {
             kill(process.processIdentifier, SIGKILL)
             return nil
         }
-        let text = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let text = String(decoding: (try? Data(contentsOf: outputURL)) ?? Data(), as: UTF8.self)
         let path = text.split(separator: "\n").last.map(String.init) ?? ""
-        return path.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: path)
+        return path.hasPrefix("/") && fileManager.isExecutableFile(atPath: path)
             ? URL(fileURLWithPath: path)
             : nil
     }

@@ -82,7 +82,7 @@ ChatGPTUsageFetcher(homeDirectory: URL, session: URLSession, appServer: CodexApp
 - **Policy**：
   - statusline 資料年齡 ≤ 600 秒時不跑。
   - 距上次嘗試 < 900 秒時不跑。
-  - `manual == true` 一律跑，兩個限制都略過 **（假設）**。
+  - `manual == true` 一律跑，兩個限制都略過（已定案）。
 - **fetcher**：
   - `executableURL` 為 nil 或檔案不存在丟 `toolNotFound("claude"/"codex")`。
   - 逾時丟 `timedOut`，子程序要結束且回收（忽略 SIGTERM 的也一樣）。
@@ -92,9 +92,10 @@ ChatGPTUsageFetcher(homeDirectory: URL, session: URLSession, appServer: CodexApp
   - 參數為 `app-server`；訊息順序 `initialize`（含 `clientInfo.name/version`）→ `initialized`（無 id）→ `account/rateLimits/read`。id 用整數。
   - 成功、失敗都要結束子程序。
   - error 訊息含 `authentication` 視為 `notSignedIn` **（假設，未對真實 codex 驗證）**。
-  - 缺一個視窗時該視窗為 0%、`resetsAt = now` **（假設）**；300 與 10080 都沒有時丟 `unrecognizedOutput`。
+  - 缺一個視窗時該視窗為 0%、`resetsAt = now`（已定案：代表重置時間未知）；300 與 10080 都沒有時丟 `unrecognizedOutput`。
 - **wham**：401／403 → `notSignedIn`；其他非 200 → `httpStatus`；URL 逾時 → `timedOut`；其他連線錯誤 → `network`；無法解析 → `unrecognizedOutput`；沒有 `auth.json` → `notSignedIn` 且不送請求。
 - **過期**：`now - fetchedAt > 1200` 秒，或任一視窗 `resetsAt` 已過。剛好等於重置時間不測。
+  例外（已定案）：`resetsAt == fetchedAt` 代表重置時間未知，不因此過期，UI 顯示「重置時間未知」；年齡限制照常適用。逐視窗合併之後仍須成立。
 - **錯誤訊息**：八種各不相同；只有 `notSignedIn` 可以出現「登入」；`toolNotFound`、`httpStatus`、`processFailed` 要帶名稱或代碼。
 
 ## 測試案例
@@ -172,6 +173,14 @@ ChatGPTUsageFetcher(homeDirectory: URL, session: URLSession, appServer: CodexApp
 | ST-02 | 原始碼 | 掃描 | 無 `Claude Code-credentials`、`SecItemCopyMatching`、`kSecClass`、`import Security` | `testNoKeychainAccess` |
 | ST-03 | 原始碼 | 掃描 | `AppMonitor` 接上新元件 | `testMonitorWiring` |
 | ST-04 | 原始碼 | 掃描 | `DashboardView` 有來源、更新時間、`UsageFreshness.isStale`，無舊文案 | `testDashboardShowsSourceAndStaleness` |
+| FR-03 | 重置時間未知 | isStale | 新資料不過期；超過 1200 秒仍過期 | `testFreshnessUnknownReset` |
+| MG-10 | 5h 重置未知 | 再套用只有週視窗的讀數 | 不因此過期 | `testMergeUnknownResetSurvivesPartialReading` |
+| MG-11 | statusline 之後套用只有 5h 的 CLI | 再套用同一份 statusline | `fetchedAt`、`source` 不倒退 | `testMergeReappliedFileKeepsNewerTimestamp` |
+| BR-15 | stdin 多處含 JSON null | 執行 | 透傳且資料檔正確（macOS 13／14 也要跑） | `testBridgeNullValues` |
+| BR-16 | 安裝後支援目錄被刪 | 重裝、移除 | 移除成功，不再指向橋接 | `testBridgeUninstallAfterSupportFilesLost` |
+| TL-01 | 登入 shell 的 profile 留下背景工作（用 `ZDOTDIR` 隔離） | locate 不存在的工具 | 7 秒內回傳 nil | `testToolLocatorBackgroundJobInProfile` |
+| CF-08 | 大輸出、分段慢輸出、CRLF、孫行程佔住輸出、輸出一半就關閉 | fetch | 正確解析或 `unrecognizedOutput`，不等孫行程 | `testClaudeFetcherAwkwardOutput` |
+| CX-11 | CRLF、大量通知、超長行、大量 stderr、無止盡輸出、回一半就關閉 | fetch | 正確或依原因失敗，子程序回收 | `testCodexAwkwardOutput` |
 
 ## 邊界情況
 
@@ -190,7 +199,7 @@ ChatGPTUsageFetcher(homeDirectory: URL, session: URLSession, appServer: CodexApp
 
 - 真實的 `claude`、`codex`、網路與 wham 回應；假 script 只模擬上面列出的格式。
 - SwiftUI 畫面與 `AppMonitor` 執行期行為（計時器、手動重新整理、安裝／移除按鈕、錯誤訊息顯示）。ST-03、ST-04 只確認接線字串存在，請另外實機驗收。
-- GUI App 如何找到 `claude`／`codex`（Finder 啟動的 PATH 很短），以及 `workingDirectory` 的實際位置。
+- GUI App 實際找到哪個 `claude`／`codex`（常見路徑與 login shell；只有 TL-01 測 login shell 卡住），以及 `workingDirectory` 的實際位置。
 - `noSubscriptionData` 何時丟出（沒有實測輸出），只測訊息。
 - 沒有日期的重置時間（例如只寫 `resets 7:50pm`）。
 - 同時多個 Claude session 寫資料檔、磁碟滿、`settings.json` 安裝途中被別人改寫、專案層級 `.claude/settings.json` 蓋掉 statusLine。
