@@ -16,21 +16,32 @@ enum TC002PayloadBuilder {
         readings: [AppReading],
         chatGPTUsage: ChatGPTUsage? = nil,
         claudeUsage: ClaudeUsage? = nil,
-        duration: Int = 3_600
+        duration: Int = 3_600,
+        style: TC002AnimationStyle = .normal
     ) throws -> Data {
         let states = Dictionary(uniqueKeysWithValues: readings.map { ($0.app, $0.state) })
         let chatGPTState = states[.chatGPT] ?? .notRunning
         let claudeState = states[.claude] ?? .notRunning
 
-        let text = TC002Artwork.labels().map { label($0.content, rect: $0.rect) }
+        let text = TC002Artwork.labels(style: style).map { label($0.content, rect: $0.rect) }
         var image: [[String: Any]] = []
-        var draw = TC002Artwork.rectangles(chatGPT: chatGPTState, claude: claudeState).map(drawCommand)
+        var draw: [[String: Any]]
+        switch style {
+        case .normal:
+            draw = [["dl": [25, 0, 25, 15, "#202020"]]]
+        case .mascot:
+            draw = TC002Artwork
+                .rectangles(chatGPT: chatGPTState, claude: claudeState, style: .mascot)
+                .map(drawCommand)
+        }
 
         appendIndicator(
             state: chatGPTState,
             imageX: 9,
             image: &image,
-            app: .chatGPT
+            draw: &draw,
+            app: .chatGPT,
+            style: style
         )
         if let chatGPTUsage {
             appendUsageBars(fiveHour: chatGPTUsage.fiveHour, weekly: chatGPTUsage.weekly, xOffset: 0, draw: &draw)
@@ -40,7 +51,9 @@ enum TC002PayloadBuilder {
             state: claudeState,
             imageX: 35,
             image: &image,
-            app: .claude
+            draw: &draw,
+            app: .claude,
+            style: style
         )
         if let claudeUsage {
             // Right-aligned (47/50) instead of mirroring GPT's left margin --
@@ -72,9 +85,11 @@ enum TC002PayloadBuilder {
         state: ActivityState,
         imageX: Int,
         image: inout [[String: Any]],
-        app: AIApp
+        draw: inout [[String: Any]],
+        app: AIApp,
+        style: TC002AnimationStyle
     ) {
-        if app == .claude, state == .idle {
+        if style == .mascot, app == .claude, state == .idle {
             image.append([
                 "data": idleClawAnimation,
                 "position": [31, 7]
@@ -86,6 +101,9 @@ enum TC002PayloadBuilder {
                 "data": animation,
                 "position": [imageX, 7]
             ])
+        } else if style == .normal {
+            // Centred in the 9 x 9 box the GIF would occupy.
+            draw.append(["dfc": [imageX + 4, 11, 3, TC002Artwork.normalDotColor(for: state)]])
         }
     }
 

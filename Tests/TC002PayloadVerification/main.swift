@@ -17,7 +17,7 @@ func decodedPayload(
         AppReading(app: .chatGPT, state: chatGPT, processIdentifier: nil, observedAt: now),
         AppReading(app: .claude, state: claude, processIdentifier: nil, observedAt: now)
     ]
-    let data = try TC002PayloadBuilder.makePayload(readings: readings)
+    let data = try TC002PayloadBuilder.makePayload(readings: readings, style: .mascot)
     guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         throw VerificationError.failed("Payload is not a JSON object")
     }
@@ -73,7 +73,9 @@ do {
         weekly: UsageWindow(percentUsed: 40, resetsAt: now),
         fetchedAt: now
     )
-    let usageData = try TC002PayloadBuilder.makePayload(readings: usageReadings, chatGPTUsage: usage)
+    let usageData = try TC002PayloadBuilder.makePayload(
+        readings: usageReadings, chatGPTUsage: usage, style: .mascot
+    )
     guard let usagePayload = try JSONSerialization.jsonObject(with: usageData) as? [String: Any] else {
         throw VerificationError.failed("Usage payload is not a JSON object")
     }
@@ -98,7 +100,8 @@ do {
     let bothUsageData = try TC002PayloadBuilder.makePayload(
         readings: bothUsageReadings,
         chatGPTUsage: usage,
-        claudeUsage: claudeUsage
+        claudeUsage: claudeUsage,
+        style: .mascot
     )
     guard let bothUsagePayload = try JSONSerialization.jsonObject(with: bothUsageData) as? [String: Any] else {
         throw VerificationError.failed("Combined usage payload is not a JSON object")

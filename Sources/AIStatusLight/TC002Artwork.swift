@@ -19,17 +19,38 @@ enum TC002Artwork {
     static let background = "#000000"
     static let divider = "#283536"
 
+    /// `frame` counts the preview's ticks, see `frameInterval(style:)`.
     static func rectangles(
         chatGPT: ActivityState,
         claude: ActivityState,
-        mascotFrame: Int = 0
+        style: TC002AnimationStyle,
+        frame: Int = 0
+    ) -> [TC002PixelRect] {
+        switch style {
+        case .normal:
+            return [rect(25, 0, 1, 16, "#202020")]
+                + normalIndicator(for: chatGPT, x: 9, frame: frame)
+                + normalIndicator(for: claude, x: 35, frame: frame)
+        case .mascot:
+            return mascotRectangles(chatGPT: chatGPT, claude: claude, frame: frame)
+        }
+    }
+
+    static func frameInterval(style: TC002AnimationStyle) -> TimeInterval {
+        style == .normal ? 0.1 : 0.34
+    }
+
+    private static func mascotRectangles(
+        chatGPT: ActivityState,
+        claude: ActivityState,
+        frame: Int
     ) -> [TC002PixelRect] {
         [
             TC002PixelRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight, color: background),
             TC002PixelRect(x: 25, y: 1, width: 1, height: 14, color: divider)
         ]
         + gptMark(for: chatGPT)
-        + claudeVisual(for: claude, frame: mascotFrame)
+        + claudeVisual(for: claude, frame: frame)
         + [
             statusPip(x: 22, state: chatGPT),
             statusPip(x: 48, state: claude)
@@ -50,11 +71,67 @@ enum TC002Artwork {
         }
     }
 
-    static func labels() -> [(content: String, rect: [Int])] {
-        [
-            ("GPT", [5, 0, 15, 5]),
-            ("CLAW", [31, 0, 15, 5])
-        ]
+    static func labels(style: TC002AnimationStyle) -> [(content: String, rect: [Int])] {
+        switch style {
+        case .normal: return [("GPT", [0, 0, 26, 6]), ("CLAUDE", [26, 0, 26, 6])]
+        case .mascot: return [("GPT", [5, 0, 15, 5]), ("CLAW", [31, 0, 15, 5])]
+        }
+    }
+
+    /// Fill colour of the normal style's status dot (states without a GIF).
+    static func normalDotColor(for state: ActivityState) -> String {
+        switch state {
+        case .notRunning: return "#101010"
+        case .idle: return "#FFFFFF"
+        case .generating: return "#0080FF"
+        case .needsAttention: return "#FFB000"
+        case .completed: return "#00FF66"
+        case .error: return "#FF2020"
+        case .inaccessible: return "#A000FF"
+        }
+    }
+
+    // Row widths of the shapes in the 9 x 9 indicator box.
+    private static let dot = [0, 1, 5, 5, 7, 5, 5, 1, 0]
+    private static let small = [0, 0, 3, 5, 5, 5, 3, 0, 0]
+    private static let medium = [0, 3, 5, 7, 7, 7, 5, 3, 0]
+    private static let large = [3, 7, 7, 9, 9, 9, 7, 7, 3]
+    private static let blank: [Int] = []
+
+    /// The frames of the status GIFs in `TC002PayloadBuilder`, with their
+    /// delays rounded to preview ticks of 0.1 s.
+    private static func gifFrames(for state: ActivityState) -> [(rows: [Int], color: String, ticks: Int)] {
+        let color = normalDotColor(for: state)
+        switch state {
+        case .generating:
+            return [(small, "#001A33", 2), (medium, "#004C99", 2), (large, color, 2), (medium, "#004C99", 2)]
+        case .needsAttention:
+            return [(large, color, 4), (blank, color, 3)]
+        case .completed:
+            return [(large, color, 2), (medium, "#008833", 2), (large, color, 5)]
+        case .error:
+            return [(large, color, 2), (blank, color, 2)]
+        case .notRunning, .idle, .inaccessible:
+            return [(dot, color, 1)]
+        }
+    }
+
+    private static func normalIndicator(for state: ActivityState, x: Int, frame: Int) -> [TC002PixelRect] {
+        let frames = gifFrames(for: state)
+        var tick = frame % frames.reduce(0) { $0 + $1.ticks }
+        let current = frames.first { candidate in
+            if tick < candidate.ticks { return true }
+            tick -= candidate.ticks
+            return false
+        } ?? frames[0]
+        return centeredRows(current.rows, x: x, color: current.color)
+    }
+
+    private static func centeredRows(_ widths: [Int], x: Int, color: String) -> [TC002PixelRect] {
+        widths.enumerated().compactMap { row, width in
+            guard width > 0 else { return nil }
+            return rect(x + (9 - width) / 2, 7 + row, width, 1, color)
+        }
     }
 
     private static func gptMark(for state: ActivityState) -> [TC002PixelRect] {
@@ -78,14 +155,13 @@ enum TC002Artwork {
 
         var pixels: [TC002PixelRect] = [
             // Round ears, then a wide-cheeked head that tapers back into the body.
+            // Rows are merged (overlapping in one colour) to stay within
+            // TC002's 32 draw commands when all four usage bars are shown.
             rect(34, 7, 2, 1, orange), rect(42, 7, 2, 1, orange),
-            rect(33, 8, 12, 1, orange),
-            rect(32, 9, 14, 1, orange),
-            rect(32, 10, 14, 1, orange),
-            rect(33, 11, 12, 1, orange),
+            rect(33, 8, 12, 4, orange),
+            rect(32, 9, 14, 2, orange),
             rect(34, 12, 10, 1, orange),
-            rect(33, 13, 12, 1, orange),
-            rect(33, 14, 12, 1, orange),
+            rect(33, 13, 12, 2, orange),
             rect(33, 15, 2, 1, shadow), rect(36, 15, 2, 1, shadow),
             rect(40, 15, 2, 1, shadow), rect(43, 15, 2, 1, shadow),
             rect(31, 12, 1, 3, orange),
@@ -105,10 +181,7 @@ enum TC002Artwork {
     private static func statusIcon(for state: ActivityState, frame: Int) -> [TC002PixelRect] {
         let color = statusColor(for: state)
         let widths = frame % 2 == 0 ? [1, 3, 5, 7, 9, 7, 5, 3, 1] : [0, 1, 3, 5, 7, 5, 3, 1, 0]
-        return widths.enumerated().compactMap { row, width in
-            guard width > 0 else { return nil }
-            return rect(35 + (9 - width) / 2, 7 + row, width, 1, color)
-        }
+        return centeredRows(widths, x: 35, color: color)
     }
 
     private static func statusPip(x: Int, state: ActivityState) -> TC002PixelRect {

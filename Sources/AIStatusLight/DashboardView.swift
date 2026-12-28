@@ -76,6 +76,14 @@ struct DashboardView: View {
                     .toggleStyle(.switch)
             }
 
+            Picker("動畫樣式", selection: $monitor.tc002AnimationStyle) {
+                ForEach(TC002AnimationStyle.allCases, id: \.self) { style in
+                    Text(style.title).tag(style)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 260)
+
             HStack(spacing: 10) {
                 Circle()
                     .fill(monitor.tc002Connected ? Color.green : Color.secondary)

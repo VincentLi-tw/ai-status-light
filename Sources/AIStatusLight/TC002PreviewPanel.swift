@@ -11,7 +11,7 @@ struct TC002PreviewPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("TC002 像素風格預覽")
                         .font(.headline)
-                    Text("待命時保留品牌角色：GPT 綠色結、Claw 橘色小吉祥物。")
+                    Text(styleDescription)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -21,7 +21,11 @@ struct TC002PreviewPanel: View {
                     .foregroundStyle(.tertiary)
             }
 
-            TC002PixelDisplay(chatGPT: chatGPTState, claude: claudeState)
+            TC002PixelDisplay(
+                chatGPT: chatGPTState,
+                claude: claudeState,
+                style: monitor.tc002AnimationStyle
+            )
                 .frame(maxWidth: .infinity)
 
             HStack(spacing: 12) {
@@ -33,7 +37,7 @@ struct TC002PreviewPanel: View {
                 .labelsHidden()
                 .frame(maxWidth: .infinity)
 
-                Picker("Claw", selection: $claudeState) {
+                Picker(monitor.tc002AnimationStyle == .mascot ? "Claw" : "Claude", selection: $claudeState) {
                     ForEach(previewStates, id: \.rawValue) { state in
                         Text(state.title).tag(state)
                     }
@@ -51,6 +55,13 @@ struct TC002PreviewPanel: View {
         .background(.mint.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private var styleDescription: String {
+        switch monitor.tc002AnimationStyle {
+        case .normal: return "以狀態色圓點與動畫表示目前狀態。"
+        case .mascot: return "待命時保留品牌角色：GPT 綠色結、Claw 橘色小吉祥物。"
+        }
+    }
+
     private var previewStates: [ActivityState] {
         [.notRunning, .idle, .generating, .needsAttention, .completed, .error, .inaccessible]
     }
@@ -59,27 +70,31 @@ struct TC002PreviewPanel: View {
 private struct TC002PixelDisplay: View {
     let chatGPT: ActivityState
     let claude: ActivityState
+    let style: TC002AnimationStyle
 
     private let scale: CGFloat = 5
-    private let frameInterval: TimeInterval = 0.34
     private let animatedStates: Set<ActivityState> = [.idle, .generating, .needsAttention, .completed, .error]
 
     var body: some View {
+        let frameInterval = TC002Artwork.frameInterval(style: style)
         TimelineView(.periodic(from: .now, by: frameInterval)) { timeline in
-            let mascotFrame = animatedStates.contains(claude)
-                ? Int(timeline.date.timeIntervalSinceReferenceDate / frameInterval) % 3
-                : 0
+            let tick = Int(timeline.date.timeIntervalSinceReferenceDate / frameInterval)
+            // The mascot poses repeat every three ticks and only follow Claude's
+            // state; the normal indicators loop on their own on both sides.
+            let frame = style == .normal ? tick : (animatedStates.contains(claude) ? tick % 3 : 0)
+            let labels = TC002Artwork.labels(style: style)
 
             ZStack(alignment: .topLeading) {
-                ForEach(TC002Artwork.rectangles(chatGPT: chatGPT, claude: claude, mascotFrame: mascotFrame)) { rect in
+                ForEach(TC002Artwork.rectangles(chatGPT: chatGPT, claude: claude, style: style, frame: frame)) { rect in
                     Rectangle()
                         .fill(Color(tc002Hex: rect.color))
                         .frame(width: CGFloat(rect.width) * scale, height: CGFloat(rect.height) * scale)
                         .offset(x: CGFloat(rect.x) * scale, y: CGFloat(rect.y) * scale)
                 }
 
-                previewLabel("GPT", x: 5)
-                previewLabel("CLAW", x: 31)
+                ForEach(labels, id: \.content) { label in
+                    previewLabel(label.content, x: label.rect[0], width: label.rect[2])
+                }
             }
             .frame(
                 width: CGFloat(TC002Artwork.canvasWidth) * scale,
@@ -89,15 +104,15 @@ private struct TC002PixelDisplay: View {
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(.white.opacity(0.05)))
-            .accessibilityLabel("TC002 像素預覽：GPT \(chatGPT.title)，Claw \(claude.title)")
+            .accessibilityLabel("TC002 像素預覽：GPT \(chatGPT.title)，\(labels[1].content) \(claude.title)")
         }
     }
 
-    private func previewLabel(_ text: String, x: Int) -> some View {
+    private func previewLabel(_ text: String, x: Int, width: Int) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .black, design: .monospaced))
             .foregroundStyle(.white.opacity(0.9))
-            .frame(width: 15 * scale, height: 5 * scale, alignment: .center)
+            .frame(width: CGFloat(width) * scale, height: 5 * scale, alignment: .center)
             .offset(x: CGFloat(x) * scale, y: -1)
     }
 }
