@@ -24,7 +24,9 @@ enum TC002Artwork {
         chatGPT: ActivityState,
         claude: ActivityState,
         style: TC002AnimationStyle,
-        frame: Int = 0
+        frame: Int = 0,
+        chatGPTUsage: ChatGPTUsage? = nil,
+        claudeUsage: ClaudeUsage? = nil
     ) -> [TC002PixelRect] {
         switch style {
         case .normal:
@@ -33,11 +35,20 @@ enum TC002Artwork {
                 + normalIndicator(for: claude, x: 35, frame: frame)
         case .mascot:
             return mascotRectangles(chatGPT: chatGPT, claude: claude, frame: frame)
+        case .meter, .icon:
+            let divider = style == .meter
+                ? rect(0, 7, 52, 1, "#202020")
+                : rect(25, 0, 1, 16, "#202020")
+            return [divider]
+                + spriteRects(for: chatGPT, app: .chatGPT, style: style, frame: frame)
+                + spriteRects(for: claude, app: .claude, style: style, frame: frame)
+                + usageBars(style: style, app: .chatGPT, fiveHour: chatGPTUsage?.fiveHour, weekly: chatGPTUsage?.weekly)
+                + usageBars(style: style, app: .claude, fiveHour: claudeUsage?.fiveHour, weekly: claudeUsage?.weekly)
         }
     }
 
     static func frameInterval(style: TC002AnimationStyle) -> TimeInterval {
-        style == .normal ? 0.1 : 0.34
+        style == .mascot ? 0.34 : 0.1
     }
 
     private static func mascotRectangles(
@@ -75,6 +86,8 @@ enum TC002Artwork {
         switch style {
         case .normal: return [("GPT", [0, 0, 26, 6]), ("CLAUDE", [26, 0, 26, 6])]
         case .mascot: return [("GPT", [5, 0, 15, 5]), ("CLAW", [31, 0, 15, 5])]
+        case .meter: return [("GPT", [0, 1, 13, 5]), ("CLD", [0, 10, 13, 5])]
+        case .icon: return [("GPT", [0, 0, 26, 6]), ("CLAUDE", [26, 0, 26, 6])]
         }
     }
 
@@ -201,6 +214,187 @@ enum TC002Artwork {
         case .notRunning: return ("#6B3B20", "#452515")
         case .inaccessible: return ("#8C5AB8", "#583872")
         default: return ("#E67E2E", "#B95120")
+        }
+    }
+
+    // MARK: - Meter and icon styles
+
+    /// Where the GIF of one service goes in the meter or icon style.
+    static func spritePosition(app: AIApp, style: TC002AnimationStyle) -> (x: Int, y: Int) {
+        if style == .meter { return (15, app == .chatGPT ? 1 : 10) }
+        return (app == .chatGPT ? 9 : 35, 7)
+    }
+
+    /// The meter style's status lamp or the icon style's symbol. The payload's
+    /// GIF and the preview are both drawn from these frames.
+    static func sprite(
+        for state: ActivityState,
+        style: TC002AnimationStyle
+    ) -> (width: Int, height: Int, frames: [TC002GIF.Frame]) {
+        style == .meter
+            ? (4, 5, lampFrames(for: state))
+            : (9, 9, iconFrames(for: state))
+    }
+
+    private static func lampFrames(for state: ActivityState) -> [TC002GIF.Frame] {
+        func lamp(_ color: String, _ milliseconds: Int) -> TC002GIF.Frame {
+            frame([".##.", "####", "####", "####", ".##."], color, milliseconds)
+        }
+        switch state {
+        case .notRunning: return [lamp("#202020", 1000)]
+        case .idle: return [lamp("#A7F3D0", 1000)]
+        case .inaccessible: return [lamp("#A000FF", 1000)]
+        case .generating: return ["#002A55", "#0055AA", "#0080FF", "#0055AA"].map { lamp($0, 200) }
+        case .needsAttention: return [lamp("#FFB000", 400), lamp("#000000", 300)]
+        case .completed: return [lamp("#00FF66", 500), lamp("#008833", 200)]
+        case .error: return [lamp("#FF2020", 200), lamp("#000000", 200)]
+        }
+    }
+
+    private static let ring = [
+        ".........",
+        "...###...",
+        "..#...#..",
+        ".#.....#.",
+        ".#.....#.",
+        ".#.....#.",
+        "..#...#..",
+        "...###...",
+        "........."
+    ]
+
+    private static func iconFrames(for state: ActivityState) -> [TC002GIF.Frame] {
+        switch state {
+        case .notRunning:
+            let dash = (0..<9).map { $0 == 4 ? "..#####.." : "........." }
+            return [frame(dash, "#404040", 1000)]
+        case .idle:
+            return [frame(ring, "#A7F3D0", 1000)]
+        case .generating:
+            // A quarter of the ring lights up and travels clockwise.
+            let quarters: [(Int, Int) -> Bool] = [
+                { x, y in x >= 4 && y < 4 },
+                { x, y in x > 4 && y >= 4 },
+                { x, y in x <= 4 && y > 4 },
+                { x, y in x < 4 && y <= 4 }
+            ]
+            let base = frame(ring, "#003066", 150)
+            return quarters.map { isLit in
+                let pixels = base.pixels.enumerated().map { index, color in
+                    color != "#000000" && isLit(index % 9, index / 9) ? "#0080FF" : color
+                }
+                return TC002GIF.Frame(pixels: pixels, milliseconds: 150)
+            }
+        case .needsAttention:
+            let mark = (0..<9).map { $0 == 6 ? "........." : "...###..." }
+            return [frame(mark, "#FFB000", 400), frame(mark, "#553A00", 300)]
+        case .completed:
+            let check = [
+                ".........",
+                "........#",
+                ".......##",
+                "......##.",
+                "#....##..",
+                "##..##...",
+                ".####....",
+                "..##.....",
+                "........."
+            ]
+            let stroke = check.map { String($0.prefix(4)) + "....." }
+            return [frame(stroke, "#00FF66", 150), frame(check, "#00FF66", 850)]
+        case .error:
+            let cross = [
+                ".........",
+                "##.....##",
+                ".##...##.",
+                "..##.##..",
+                "...###...",
+                "..##.##..",
+                ".##...##.",
+                "##.....##",
+                "........."
+            ]
+            return [frame(cross, "#FF2020", 400), frame(cross, "#550A0A", 300)]
+        case .inaccessible:
+            let question = [
+                "..#####..",
+                ".##...##.",
+                "......##.",
+                ".....##..",
+                "....##...",
+                "....##...",
+                ".........",
+                "....##...",
+                "....##..."
+            ]
+            return [frame(question, "#A000FF", 1000)]
+        }
+    }
+
+    private static func frame(_ rows: [String], _ color: String, _ milliseconds: Int) -> TC002GIF.Frame {
+        TC002GIF.Frame(
+            pixels: rows.flatMap { row in row.map { $0 == "#" ? color : "#000000" } },
+            milliseconds: milliseconds
+        )
+    }
+
+    /// The preview's picture at tick `frame`: whichever GIF frame is on screen
+    /// `frame * 100` ms after it starts. Black pixels are left out.
+    private static func spriteRects(
+        for state: ActivityState,
+        app: AIApp,
+        style: TC002AnimationStyle,
+        frame tick: Int
+    ) -> [TC002PixelRect] {
+        let (width, height, frames) = sprite(for: state, style: style)
+        let total = frames.reduce(0) { $0 + $1.milliseconds }
+        var time = (tick % total) * 100 % total
+        let current = frames.first { candidate in
+            if time < candidate.milliseconds { return true }
+            time -= candidate.milliseconds
+            return false
+        } ?? frames[0]
+
+        let origin = spritePosition(app: app, style: style)
+        return (0..<width * height).compactMap { index in
+            let color = current.pixels[index]
+            guard color != "#000000" else { return nil }
+            return rect(origin.x + index % width, origin.y + index / width, 1, 1, color)
+        }
+    }
+
+    /// The 5-hour and weekly bars of one service: horizontal in the meter
+    /// style, the same thermometers as the normal style in the icon style.
+    static func usageBars(
+        style: TC002AnimationStyle,
+        app: AIApp,
+        fiveHour: UsageWindow?,
+        weekly: UsageWindow?
+    ) -> [TC002PixelRect] {
+        guard let fiveHour, let weekly else { return [] }
+        return [fiveHour, weekly].enumerated().flatMap { index, window -> [TC002PixelRect] in
+            let percent = max(0, min(100, window.percentUsed))
+            let length = style == .meter ? 30 : 9
+            let filled = percent == 0 ? 0 : max(1, length * percent / 100)
+            let color = usageColor(percentUsed: percent)
+
+            if style == .meter {
+                let y = (app == .chatGPT ? 0 : 9) + (index == 0 ? 1 : 5)
+                let height = index == 0 ? 3 : 1
+                return [rect(22, y, length, height, "#202020")]
+                    + (filled > 0 ? [rect(22, y, filled, height, color)] : [])
+            }
+            let x = (app == .chatGPT ? 0 : 47) + index * 3
+            return [rect(x, 7, 2, length, "#202020")]
+                + (filled > 0 ? [rect(x, 7 + length - filled, 2, filled, color)] : [])
+        }
+    }
+
+    static func usageColor(percentUsed: Int) -> String {
+        switch percentUsed {
+        case ..<70: return "#1D9E75"
+        case 70..<90: return "#EF9F27"
+        default: return "#E24B4A"
         }
     }
 

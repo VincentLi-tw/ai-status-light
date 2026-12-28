@@ -7,11 +7,17 @@ trap 'rm -rf "$VERIFICATION_DIR"' EXIT
 
 cd "$PROJECT_DIR"
 
+# Everything the TC002 test binaries need from the app.
+TC002_SOURCES=(
+  Sources/AIStatusLight/Models.swift
+  Sources/AIStatusLight/TC002Artwork.swift
+  Sources/AIStatusLight/TC002PayloadBuilder.swift
+  Sources/AIStatusLight/TC002AnimationStyle.swift
+  Sources/AIStatusLight/TC002GIF.swift
+)
+
 swiftc \
-  Sources/AIStatusLight/Models.swift \
-  Sources/AIStatusLight/TC002Artwork.swift \
-  Sources/AIStatusLight/TC002PayloadBuilder.swift \
-  Sources/AIStatusLight/TC002AnimationStyle.swift \
+  $TC002_SOURCES \
   Tests/TC002PayloadVerification/main.swift \
   -o "$VERIFICATION_DIR/tc002-payload-tests"
 
@@ -120,14 +126,33 @@ if git cat-file -e d99cba0^{commit} 2>/dev/null && git cat-file -e c03be41^{comm
 fi
 
 swiftc \
-  Sources/AIStatusLight/Models.swift \
-  Sources/AIStatusLight/TC002Artwork.swift \
-  Sources/AIStatusLight/TC002PayloadBuilder.swift \
-  Sources/AIStatusLight/TC002AnimationStyle.swift \
+  $TC002_SOURCES \
   $ANIMATION_TESTS/Golden/*.swift \
   "$ANIMATION_TESTS/main.swift" \
   -o "$VERIFICATION_DIR/tc002-animation-tests"
 
-"$VERIFICATION_DIR/tc002-animation-tests" "$PROJECT_DIR"
+# A failure here still lets the display mode tests below run.
+TC002_FAILED=0
+"$VERIFICATION_DIR/tc002-animation-tests" "$PROJECT_DIR" || TC002_FAILED=1
+
+# TC002 meter/icon display mode tests (docs/test-specs/display-modes.md).
+DISPLAY_TESTS="Tests/TC002DisplayModeVerification"
+
+if git cat-file -e a0349cc^{commit} 2>/dev/null; then
+  mkdir -p "$VERIFICATION_DIR/display-goldens"
+  "$DISPLAY_TESTS/make-goldens.sh" "$VERIFICATION_DIR/display-goldens"
+  diff -r "$VERIFICATION_DIR/display-goldens" "$DISPLAY_TESTS/Golden"
+fi
+
+swiftc \
+  $TC002_SOURCES \
+  $DISPLAY_TESTS/Golden/*.swift \
+  "$DISPLAY_TESTS/GIFDecoder.swift" \
+  "$DISPLAY_TESTS/main.swift" \
+  -o "$VERIFICATION_DIR/tc002-display-tests"
+
+"$VERIFICATION_DIR/tc002-display-tests" "$PROJECT_DIR" || TC002_FAILED=1
+
+(( TC002_FAILED == 0 ))
 
 echo "AI Status Light verification passed"

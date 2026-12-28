@@ -272,9 +272,10 @@ func testSettingsUnknownValuesAreNormal() throws {
 }
 
 func testStyleCasesAndTitles() throws {
-    try require(TC002AnimationStyle.allCases == [.normal, .mascot], "cases must be normal, mascot")
-    try require(TC002AnimationStyle.allCases.map(\.rawValue) == ["normal", "mascot"], "raw values")
-    try require(TC002AnimationStyle.allCases.map(\.title) == ["普通", "吉祥物"], "titles")
+    // Updated for the meter/icon modes (docs/test-specs/display-modes.md).
+    let cases = TC002AnimationStyle.allCases
+    try require(cases.map(\.rawValue) == ["normal", "mascot", "meter", "icon"], "raw values")
+    try require(cases.map(\.title) == ["普通", "吉祥物", "儀表", "圖示"], "titles")
 }
 
 // MARK: - Normal payload == d99cba0
