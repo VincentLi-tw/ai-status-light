@@ -238,7 +238,7 @@ enum TC002Artwork {
 
     private static func lampFrames(for state: ActivityState) -> [TC002GIF.Frame] {
         func lamp(_ color: String, _ milliseconds: Int) -> TC002GIF.Frame {
-            // A circle of radius 3, the same as the normal style's dot.
+            // A 7 x 7 pixel circle, the roundest that fits a row.
             frame(
                 ["..###..", ".#####.", "#######", "#######", "#######", ".#####.", "..###.."],
                 color, milliseconds
