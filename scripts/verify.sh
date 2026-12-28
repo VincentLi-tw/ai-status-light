@@ -70,4 +70,41 @@ swiftc \
 
 "$VERIFICATION_DIR/ax-optional-tests" "$PROJECT_DIR"
 
+# Official usage tests (docs/test-specs/official-usage.md).
+USAGE_TESTS="Tests/OfficialUsageVerification"
+USAGE_SOURCES=(
+  Sources/AIStatusLight/Models.swift
+  Sources/AIStatusLight/UsageSupport.swift
+  Sources/AIStatusLight/ClaudeUsageReading.swift
+  Sources/AIStatusLight/ClaudeStatuslineBridge.swift
+  Sources/AIStatusLight/ClaudeUsageFetcher.swift
+  Sources/AIStatusLight/CodexAppServerClient.swift
+  Sources/AIStatusLight/ChatGPTUsageFetcher.swift
+)
+
+swiftc $USAGE_SOURCES "$USAGE_TESTS/main.swift" -o "$VERIFICATION_DIR/official-usage-tests"
+
+# The usage tests run with an isolated HOME and PATH, inside a sandbox that
+# denies the network, the real Claude/Codex data, the Keychain and installed CLIs.
+USAGE_HOME="$VERIFICATION_DIR/usage-home"
+mkdir -p "$USAGE_HOME/tmp"
+REAL_HOME="${HOME:A}"
+cat > "$VERIFICATION_DIR/usage.sb" <<SANDBOX
+(version 1)
+(allow default)
+(deny network*)
+(deny file-read* file-write*
+  (subpath "$REAL_HOME/.claude") (literal "$REAL_HOME/.claude.json")
+  (subpath "$REAL_HOME/.codex") (subpath "$REAL_HOME/Library/Keychains"))
+(deny process-exec*
+  (subpath "/opt/homebrew") (subpath "/usr/local") (subpath "$REAL_HOME/.local"))
+(deny mach-lookup
+  (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))
+SANDBOX
+
+env -i PATH=/usr/bin:/bin HOME="$USAGE_HOME" CFFIXED_USER_HOME="$USAGE_HOME" \
+  TMPDIR="$USAGE_HOME/tmp/" LANG=en_US.UTF-8 \
+  /usr/bin/sandbox-exec -f "$VERIFICATION_DIR/usage.sb" \
+  "$VERIFICATION_DIR/official-usage-tests" "$PROJECT_DIR"
+
 echo "AI Status Light verification passed"

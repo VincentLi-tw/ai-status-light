@@ -1,27 +1,32 @@
 import Foundation
 
-/// Reads the 5-hour/weekly Codex rate-limit usage that the ChatGPT desktop
-/// app already tracks for itself, via the same unofficial endpoint it calls.
-/// Re-reads the token from disk on every fetch instead of caching it, since
-/// the desktop app refreshes it in the background while it runs.
+/// The 5-hour/weekly Codex rate limits. `codex app-server` is asked first; the
+/// unofficial endpoint the desktop app uses is only a fallback. For the
+/// fallback the token is re-read from disk on every fetch instead of cached,
+/// since the desktop app refreshes it in the background while it runs.
 struct ChatGPTUsageFetcher {
     private let authFileURL: URL
     private let session: URLSession
+    private let appServer: CodexAppServerClient?
 
     init(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        appServer: CodexAppServerClient? = nil
     ) {
         authFileURL = homeDirectory.appendingPathComponent(".codex/auth.json")
         self.session = session
-    }
-
-    enum FetchError: Error {
-        case authFileUnavailable
-        case unexpectedResponse
+        self.appServer = appServer
     }
 
     func fetchUsage() async throws -> ChatGPTUsage {
+        if let appServer, let usage = try? await appServer.fetchUsage() {
+            return usage
+        }
+        return try await fetchFromWham()
+    }
+
+    private func fetchFromWham() async throws -> ChatGPTUsage {
         let (accessToken, accountID) = try readCredentials()
 
         var request = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!)
@@ -29,37 +34,48 @@ struct ChatGPTUsageFetcher {
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue(accountID, forHTTPHeaderField: "chatgpt-account-id")
 
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw FetchError.unexpectedResponse
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw UsageError.timedOut
+        } catch {
+            throw UsageError.network
+        }
+        guard let http = response as? HTTPURLResponse else { throw UsageError.network }
+        switch http.statusCode {
+        case 200: break
+        case 401, 403: throw UsageError.notSignedIn
+        default: throw UsageError.httpStatus(http.statusCode)
         }
 
-        let decoded = try JSONDecoder().decode(WhamUsageResponse.self, from: data)
+        guard let decoded = try? JSONDecoder().decode(WhamUsageResponse.self, from: data) else {
+            throw UsageError.unrecognizedOutput
+        }
         // An idle account (nothing sent yet this window) can omit primary_window/
         // secondary_window entirely, or omit individual fields on them. Treat any
         // missing piece as 0% used rather than failing the whole refresh, so the
         // bars keep showing around the clock instead of disappearing while idle.
-        let primary = decoded.rateLimit?.primaryWindow
-        let secondary = decoded.rateLimit?.secondaryWindow
-
         let now = Date()
+        func window(_ window: WhamUsageResponse.RateLimit.Window?) -> UsageWindow {
+            UsageWindow(
+                percentUsed: window?.usedPercent ?? 0,
+                resetsAt: now.addingTimeInterval(TimeInterval(window?.resetAfterSeconds ?? 0))
+            )
+        }
         return ChatGPTUsage(
-            fiveHour: UsageWindow(
-                percentUsed: primary?.usedPercent ?? 0,
-                resetsAt: now.addingTimeInterval(TimeInterval(primary?.resetAfterSeconds ?? 0))
-            ),
-            weekly: UsageWindow(
-                percentUsed: secondary?.usedPercent ?? 0,
-                resetsAt: now.addingTimeInterval(TimeInterval(secondary?.resetAfterSeconds ?? 0))
-            ),
-            fetchedAt: now
+            fiveHour: window(decoded.rateLimit?.primaryWindow),
+            weekly: window(decoded.rateLimit?.secondaryWindow),
+            fetchedAt: now,
+            source: .whamAPI
         )
     }
 
     private func readCredentials() throws -> (accessToken: String, accountID: String) {
         guard let data = try? Data(contentsOf: authFileURL),
               let auth = try? JSONDecoder().decode(CodexAuthFile.self, from: data) else {
-            throw FetchError.authFileUnavailable
+            throw UsageError.notSignedIn
         }
         return (auth.tokens.accessToken, auth.tokens.accountID)
     }
@@ -81,18 +97,12 @@ private struct CodexAuthFile: Decodable {
 private struct WhamUsageResponse: Decodable {
     struct RateLimit: Decodable {
         struct Window: Decodable {
-            let usedPercent: Int
-            let resetAfterSeconds: Int
+            let usedPercent: Int?
+            let resetAfterSeconds: Int?
 
             enum CodingKeys: String, CodingKey {
                 case usedPercent = "used_percent"
                 case resetAfterSeconds = "reset_after_seconds"
-            }
-
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                usedPercent = try container.decodeIfPresent(Int.self, forKey: .usedPercent) ?? 0
-                resetAfterSeconds = try container.decodeIfPresent(Int.self, forKey: .resetAfterSeconds) ?? 0
             }
         }
         let primaryWindow: Window?

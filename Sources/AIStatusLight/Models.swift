@@ -122,14 +122,21 @@ struct UsageWindow: Codable, Equatable {
     let resetsAt: Date
 }
 
+/// Where a usage number came from, shown next to it in the UI.
+enum UsageSource: String, Codable {
+    case statusline, claudeCLI, codexAppServer, whamAPI, unknown
+}
+
 struct ChatGPTUsage: Codable, Equatable {
     let fiveHour: UsageWindow
     let weekly: UsageWindow
     let fetchedAt: Date
+    var source: UsageSource = .unknown
 }
 
 struct ClaudeUsage: Codable, Equatable {
     let fiveHour: UsageWindow
     let weekly: UsageWindow
     let fetchedAt: Date
+    var source: UsageSource = .unknown
 }
