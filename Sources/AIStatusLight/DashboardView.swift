@@ -158,21 +158,7 @@ struct DashboardView: View {
             }
             errorLine(monitor.claudeUsageError)
 
-            Divider()
-            HStack {
-                Text(monitor.claudeBridgeInstalled
-                    ? "statusline 橋接已安裝，Claude Code 回應時即時更新用量。"
-                    : "安裝 statusline 橋接可即時更新用量。會修改 ~/.claude/settings.json，原有的 statusline 照常顯示，可隨時移除。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if monitor.claudeBridgeInstalled {
-                    Button("移除橋接") { monitor.removeClaudeBridge() }
-                } else {
-                    Button("安裝橋接") { monitor.installClaudeBridge() }
-                }
-            }
-            errorLine(monitor.claudeBridgeError)
+            ClaudeStatuslineBridgeControls()
         }
         .padding(14)
         .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
