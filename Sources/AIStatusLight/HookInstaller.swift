@@ -128,6 +128,11 @@ struct HookInstaller {
     private func writeConfig(_ root: [String: Any], to url: URL, previous: Config) throws {
         // Write through a symlinked settings file (dotfiles) instead of replacing it.
         let target = url.resolvingSymlinksInPath()
+        let isLink = (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil
+        if isLink, previous.data == nil {
+            // A dangling link: writing would replace the link with a plain file.
+            throw InstallError.writeFailed(url.path)
+        }
         let data = try JSONSerialization.data(
             withJSONObject: root,
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -211,7 +216,9 @@ struct HookInstaller {
         umask 077
         tool=$1
         dir=__EVENTS_DIRECTORY__
-        input=$(cat)
+        # plutil rejects a whole document over an escaped NUL or a lone surrogate, so
+        # blank out escapes first. None of the recorded fields needs them.
+        input=$(sed -e 's/\\\\/??/g' -e 's/\\u[0-9a-fA-F]\{4\}/?/g')
 
         # field NAME TYPE: the top-level value, or nothing if missing or another type.
         field() {

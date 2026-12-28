@@ -1568,6 +1568,133 @@ func WR03_dashboardShowsTheHooksPanel() throws {
                 "No struct HooksPanel")
 }
 
+// MARK: - Acceptance additions
+
+/// A dotfiles link whose target is temporarily missing must not become a plain file.
+func IN17_danglingSymlinkIsNotReplaced() throws {
+    var rows = Rows()
+    for tool in AgentTool.allCases {
+        try withSandbox { sandbox in
+            let link = sandbox.config(tool)
+            try fileManager.createDirectory(
+                at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let destination = sandbox.home.appendingPathComponent("unmounted/real.json").path
+            try fileManager.createSymbolicLink(atPath: link.path, withDestinationPath: destination)
+            // Writing to the target or refusing are both fine.
+            try? sandbox.installer.install(tool)
+            rows.expect(isSymlink(link), "\(tool.rawValue): dangling link was replaced by a file")
+        }
+    }
+    try rows.finish()
+}
+
+/// Valid JSON that plutil rejects: a NUL escape (binary command output) and a
+/// lone surrogate (text truncated inside an emoji).
+func SH13_unusualEscapesStillRecord() throws {
+    var rows = Rows()
+    for (name, escape) in [("NUL", #"\u0000"#), ("lone surrogate", #"\ud83d"#)] {
+        for (tool, event) in [(AgentTool.claude, "PostToolUse"), (.codex, "Stop")] {
+            try withSandbox { sandbox in
+                try installScript(sandbox, tool)
+                let input = #"{"hook_event_name":"\#(event)","session_id":"s1","tool_response":"a\#(escape)b"}"#
+                let result = try hook(sandbox, tool, Data(input.utf8))
+                rows.expect(result.status == 0, "\(name) \(tool.rawValue): exit \(result.status)")
+                rows.expect(json(bytes(sandbox.eventFile(tool, "s1")))?["event"] as? String == event,
+                            "\(name) \(tool.rawValue) \(event): not recorded")
+                if tool == .codex {
+                    rows.expect(result.stdout == "{}\n", "\(name): Codex Stop printed \(result.stdout.debugDescription)")
+                }
+            }
+        }
+    }
+    try rows.finish()
+}
+
+func SH14_hostileValuesAndLinksStayContained() throws {
+    try withSandbox { sandbox in
+        try installScript(sandbox)
+        var rows = Rows()
+        for name in ["$(touch PWN)", "`touch PWN`", "a;touch PWN", #"a","event":"Stop"#, "a\\", "a\nb"] {
+            try hook(sandbox, .claude, try payload("PreToolUse", ["tool_name": name]))
+            let got = try record(sandbox, .claude, "s1")
+            rows.expect(Set(got.keys) == ["event", "time"] && got["event"] as? String == "PreToolUse",
+                        "\(name.debugDescription) -> \(got)")
+        }
+        rows.expect(!allFiles(under: sandbox.directory).contains { $0.hasSuffix("PWN") },
+                    "a value was executed")
+
+        let outside = sandbox.directory.appendingPathComponent("outside", isDirectory: true)
+        let victim = outside.appendingPathComponent("victim")
+        try put("keep", at: victim)
+        let file = sandbox.eventFile(.claude, "s1")
+        try fileManager.removeItem(at: file)
+        try fileManager.createSymbolicLink(at: file, withDestinationURL: victim)
+        try hook(sandbox, .claude, try payload("Stop"))
+        rows.expect(text(victim) == "keep", "wrote through a symlinked event file")
+
+        try fileManager.removeItem(at: sandbox.events)
+        try fileManager.createSymbolicLink(at: sandbox.events, withDestinationURL: outside)
+        try hook(sandbox, .claude, try payload("Stop"))
+        rows.expect(allFiles(under: outside) == ["victim"],
+                    "wrote into a symlinked events dir: \(allFiles(under: outside))")
+        try rows.finish()
+    }
+}
+
+func SH15_concurrentMixedEventsNeverCorrupt() throws {
+    try withSandbox { sandbox in
+        try installScript(sandbox)
+        let events = ["PreToolUse", "PostToolUse", "PermissionRequest", "Stop"]
+        let inputs = try (0..<80).map {
+            try payload(events[$0 % 4], ["pad": String(repeating: "x", count: $0 * 97 % 5000)])
+        }
+        try hook(sandbox, .claude, inputs[0])
+        let file = sandbox.eventFile(.claude, "s1")
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var statuses: [Int32] = []
+        for input in inputs {
+            DispatchQueue.global().async(group: group) {
+                let status = (try? hook(sandbox, .claude, input))?.status ?? -1
+                lock.lock(); statuses.append(status); lock.unlock()
+            }
+        }
+        var corrupt = 0
+        while group.wait(timeout: .now()) == .timedOut {
+            if json(bytes(file))?["event"] == nil { corrupt += 1 }
+        }
+        try require(statuses.count == 80 && statuses.allSatisfy { $0 == 0 }, "exit codes \(statuses)")
+        try require(corrupt == 0, "\(corrupt) reads saw a partial record")
+        try require(allFiles(under: sandbox.events) == ["claude-s1.json"], "temporary files remain")
+    }
+}
+
+/// Generous limits: these catch re-reading the whole file, not a slow machine.
+func RR12_multiMegabyteFilesStayFast() throws {
+    try withSandbox { sandbox in
+        let sessions = sandbox.directory.appendingPathComponent("sessions")
+        let file = sessions.appendingPathComponent("rollout-big.jsonl")
+        let line = #"{"type":"response_item","payload":{"text":""# + String(repeating: "a", count: 1000) + "\"}}\n"
+        try put(#"{"type":"session_meta","payload":{"id":"big"}}"# + "\n"
+                + #"{"timestamp":"2026-01-01T00:00:00Z","type":"event_msg","payload":{"type":"task_started"}}"# + "\n"
+                + String(repeating: line, count: 32_000), at: file)
+        let reader = CodexRolloutReader(sessionsDirectory: sessions)
+        var started = Date()
+        try require(reader.signals(now: Date()).first?.phase == .working, "first read")
+        try require(-started.timeIntervalSinceNow < 3, "first read took \(-started.timeIntervalSinceNow) s")
+
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        started = Date()
+        for _ in 0..<200 {
+            try handle.write(contentsOf: Data(line.utf8))
+            try require(reader.signals(now: Date()).first?.phase == .working, "while appending")
+        }
+        try require(-started.timeIntervalSinceNow < 2, "200 appends took \(-started.timeIntervalSinceNow) s")
+    }
+}
+
 // MARK: - Runner
 
 let tests: [(id: String, body: () throws -> Void)] = [
@@ -1628,7 +1755,12 @@ let tests: [(id: String, body: () throws -> Void)] = [
     ("CB-03 none", CB03_noOpinionFollowsAccessibility),
     ("WR-01 AppMonitor wiring", WR01_appMonitorUsesTheNewSources),
     ("WR-02 install only from button", WR02_installOnlyFromTheInstallButton),
-    ("WR-03 dashboard panel", WR03_dashboardShowsTheHooksPanel)
+    ("WR-03 dashboard panel", WR03_dashboardShowsTheHooksPanel),
+    ("IN-17 dangling symlink kept", IN17_danglingSymlinkIsNotReplaced),
+    ("SH-13 unusual escapes", SH13_unusualEscapesStillRecord),
+    ("SH-14 hostile values and links", SH14_hostileValuesAndLinksStayContained),
+    ("SH-15 concurrent mixed events", SH15_concurrentMixedEventsNeverCorrupt),
+    ("RR-12 multi-megabyte speed", RR12_multiMegabyteFilesStayFast)
 ]
 
 var failed = 0
