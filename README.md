@@ -21,7 +21,8 @@
 - 使用固定的本機指定需求簽章，減少版本更新後重設權限的需要
 - 掃描 Electron Renderer 子程序，支援由輔助程序承載的 Claude 網頁內容
 - 使用 Accessibility hit-test 找出無法由根節點遍歷到的 Electron WebArea
-- 對新版 ChatGPT 桌面版讀取本機的回合狀態（僅讀 `inProgress`／`completed`，不讀提示或回覆內容），避開停止按鈕未出現在 Accessibility tree 的問題
+- 以 Claude Code 與 Codex 官方 lifecycle hooks 回報工作中、等待操作、完成與錯誤（需在 App 內按「安裝」，見「狀態 hooks」）
+- 未安裝 hooks 時，讀取 Codex 本機 session 記錄的回合事件判斷工作中、完成與中斷
 - 顯示 ChatGPT／Claude 的 5 小時與週用量百分比，App 視窗與 TC002 都會畫成用量條，不需要打開任何用量畫面
 
 ## 執行 Mac App
@@ -37,6 +38,21 @@ open "dist/TEST AI Status Light.app"
 第一次啟動後，按「開啟權限設定」，在「系統設定 → 隱私權與安全性 → 輔助使用」允許 AI Status Light。若狀態沒有立即更新，關閉再重新開啟 App。
 
 若 macOS 阻止開啟自行簽署的 App，在 Finder 對 App 按右鍵後選「打開」。
+
+## 狀態 hooks
+
+狀態來源的優先順序是 hooks > Codex session 記錄 > Accessibility。
+
+在 App 的「狀態 hooks」區塊按「安裝」，App 只在按下時修改設定：
+
+- Claude Code：`~/.claude/settings.json`（CLI 與桌面版 Code 分頁）
+- Codex：`~/.codex/hooks.json`。安裝後需在 Codex 裡用 `/hooks` 檢視並信任
+
+安裝是附加式的，原有的 hooks 與設定保留（檔案會重新排版、鍵依字母排序），改寫前的內容存成同名的 `.aisl-backup`。「移除」只移除本 App 加入的項目。
+
+hook 腳本與事件檔放在 `~/Library/Application Support/AI Status Light/`（`hook.sh`、`hook-events/`，事件檔權限 0600）。只記錄事件名稱、工具名稱、通知類型、是否中斷與時間，不記錄提示、工具輸入或回覆。設定環境變數 `AI_STATUS_LIGHT_IGNORE` 的行程不會被記錄。
+
+沒有裝 hooks 時，Codex 仍可由 `~/.codex/sessions` 的 rollout 記錄判斷（超過 15 分鐘沒有任何寫入的回合視為結束）。桌面版的一般聊天視窗沒有 hooks，仍靠 Accessibility。
 
 ## 診斷輸出
 
@@ -115,7 +131,8 @@ http://192.168.1.50/state
 ## 已知限制
 
 - ChatGPT 或 Claude 改變按鈕名稱後，可能要更新 `StateClassifier.swift` 的關鍵字。
-- 新版 ChatGPT 桌面版的本機背景任務也可偵測；舊版或網頁版仍依賴畫面上的 Accessibility 狀態。
+- ChatGPT 與 Claude 的一般聊天、網頁版仍依賴畫面上的 Accessibility 狀態。
+- Claude Code 被使用者中斷時不一定會送出事件；「生成中」在 10 分鐘（工具執行中為 60 分鐘）沒有新事件後自動結束。
 - MVP 每 1.25 秒掃描一次 Accessibility tree；正式版可改成 AXObserver 事件驅動。
 - 不會把對話內容寫入檔案或傳送到 ESP32；Webhook 只包含 App 名稱與狀態。
 - TC002 的 HTTP／MQTT Custom App 不會接收實體按鍵事件；按鈕互動需要另外製作 FlyThings 原生 App。
