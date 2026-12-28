@@ -29,6 +29,7 @@ struct DashboardView: View {
                 tc002Panel
                 TC002PreviewPanel()
                 webhookPanel
+                diagnosticsPanel
 
                 Text("本機狀態同時寫入 /tmp/ai-status-light.json")
                     .font(.caption)
@@ -195,6 +196,22 @@ struct DashboardView: View {
             .padding(14)
             .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
         }
+    }
+
+    private var diagnosticsPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("診斷輸出（除錯用）", isOn: $monitor.diagnosticsEnabled)
+                .toggleStyle(.switch)
+            Text("預設關閉。開啟後只記錄狀態與關鍵字命中，不寫入按鈕文字或對話標題；關閉時會刪除檔案。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("~/Library/Application Support/AI Status Light/diagnostics.json")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .textSelection(.enabled)
+        }
+        .padding(14)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var webhookPanel: some View {

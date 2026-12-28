@@ -23,6 +23,9 @@ final class AppMonitor: ObservableObject {
     @Published var tc002AutoSwitch: Bool {
         didSet { UserDefaults.standard.set(tc002AutoSwitch, forKey: Self.tc002AutoSwitchKey) }
     }
+    @Published var diagnosticsEnabled: Bool {
+        didSet { diagnosticsWriter.setEnabled(diagnosticsEnabled) }
+    }
     @Published private(set) var tc002StatusMessage = "尚未連線"
     @Published private(set) var tc002Connected = false
     @Published private(set) var tc002IsBusy = false
@@ -38,6 +41,11 @@ final class AppMonitor: ObservableObject {
     private let chatGPTLocalState = ChatGPTLocalState()
     private let claudeLocalState = ClaudeLocalState()
     private let output = StatusOutput()
+    private let diagnosticsWriter = DiagnosticsWriter(
+        settings: DiagnosticsSettings(defaults: .standard),
+        rootURL: DiagnosticsWriter.defaultRootURL,
+        legacyFileURL: DiagnosticsWriter.defaultLegacyFileURL
+    )
     private let tc002Client = TC002Client()
     private let chatGPTUsageFetcher = ChatGPTUsageFetcher()
     private let claudeUsageFetcher = ClaudeUsageFetcher()
@@ -64,7 +72,9 @@ final class AppMonitor: ObservableObject {
         tc002AppName = UserDefaults.standard.string(forKey: Self.tc002AppNameKey) ?? "ai_status"
         tc002AutoSwitch = UserDefaults.standard.object(forKey: Self.tc002AutoSwitchKey) as? Bool
             ?? true
+        diagnosticsEnabled = DiagnosticsSettings(defaults: .standard).isEnabled
         accessibilityGranted = scanner.isTrusted
+        diagnosticsWriter.removeStaleFiles()
 
         timer = Timer.scheduledTimer(
             timeInterval: 1.25,
@@ -153,7 +163,7 @@ final class AppMonitor: ObservableObject {
         let now = Date()
 
         var nextReadings: [AppReading] = []
-        var diagnostics: [DiagnosticAppReading] = []
+        var diagnostics: [DiagnosticAppReport] = []
         var completedThisRefresh = false
 
         for app in AIApp.allCases {
@@ -197,38 +207,24 @@ final class AppMonitor: ObservableObject {
                 observedAt: now
             ))
 
-            let buttonLabels = snapshot.probes
-                .filter { $0.role.localizedCaseInsensitiveContains("button") }
-                .map(\.text)
-                .filter { !$0.isEmpty }
-            let signalWords = [
-                "respond", "response", "think", "generat", "finish", "stop",
-                "回應", "回答", "思考", "生成", "產生", "完成", "停止"
-            ]
-            let statusSignals = snapshot.probes
-                .map(\.text)
-                .filter { text in
-                    let lowered = text.lowercased()
-                    return signalWords.contains(where: lowered.contains)
+            if diagnosticsEnabled {
+                var localSignals: [DiagnosticLocalSignal] = []
+                if localChatGPTTurnInProgress {
+                    localSignals.append(.chatGPTTurnInProgress)
                 }
-
-            var combinedStatusSignals = Array(Set(statusSignals)).sorted()
-            if localChatGPTTurnInProgress {
-                combinedStatusSignals.append("Local ChatGPT turn: inProgress")
+                if localClaudeActivity.waitingForUserInput {
+                    localSignals.append(.claudeWaitingForInput)
+                }
+                if localClaudeActivity.turnInProgress {
+                    localSignals.append(.claudeTurnInProgress)
+                }
+                diagnostics.append(DiagnosticsBuilder.makeAppReport(
+                    app: app,
+                    state: displayedState,
+                    probes: snapshot.probes,
+                    localSignals: localSignals
+                ))
             }
-            if localClaudeActivity.waitingForUserInput {
-                combinedStatusSignals.append("Local Claude state: waitingForUserInput")
-            }
-            if localClaudeActivity.turnInProgress {
-                combinedStatusSignals.append("Local Claude turn: inProgress")
-            }
-
-            diagnostics.append(DiagnosticAppReading(
-                app: app,
-                probeCount: snapshot.probes.count,
-                buttons: Array(Set(buttonLabels)).sorted(),
-                statusSignals: combinedStatusSignals
-            ))
         }
 
         if completedThisRefresh {
@@ -236,7 +232,7 @@ final class AppMonitor: ObservableObject {
         }
 
         readings = nextReadings
-        output.publishDiagnostics(DiagnosticPayload(apps: diagnostics, observedAt: now))
+        diagnosticsWriter.publishDiagnostics(DiagnosticReport(apps: diagnostics, observedAt: now))
 
         aggregateState = readings
             .map(\.state)

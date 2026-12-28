@@ -2,7 +2,6 @@ import Foundation
 
 final class StatusOutput {
     static let statusFileURL = URL(fileURLWithPath: "/tmp/ai-status-light.json")
-    static let diagnosticsFileURL = URL(fileURLWithPath: "/tmp/ai-status-light-diagnostics.json")
 
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -24,10 +23,5 @@ final class StatusOutput {
         request.timeoutInterval = 3
         request.httpBody = data
         URLSession.shared.dataTask(with: request).resume()
-    }
-
-    func publishDiagnostics(_ payload: DiagnosticPayload) {
-        guard let data = try? encoder.encode(payload) else { return }
-        try? data.write(to: Self.diagnosticsFileURL, options: .atomic)
     }
 }

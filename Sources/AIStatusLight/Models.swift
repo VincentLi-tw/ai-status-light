@@ -108,18 +108,6 @@ struct UIProbe: Equatable, Codable {
     let enabled: Bool?
 }
 
-struct DiagnosticAppReading: Codable {
-    let app: AIApp
-    let probeCount: Int
-    let buttons: [String]
-    let statusSignals: [String]
-}
-
-struct DiagnosticPayload: Codable {
-    let apps: [DiagnosticAppReading]
-    let observedAt: Date
-}
-
 struct AccessibilitySnapshot {
     let appIsRunning: Bool
     let isAccessible: Bool

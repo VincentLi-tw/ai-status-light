@@ -8,7 +8,7 @@
 - 判斷待命、生成中、等待操作、完成、錯誤與無法讀取
 - 在視窗與選單列顯示目前狀態
 - 將最新狀態寫到 `/tmp/ai-status-light.json`
-- 將按鈕與狀態訊號寫到 `/tmp/ai-status-light-diagnostics.json`，不包含完整對話
+- 可選的診斷輸出（預設關閉，見「診斷輸出」）
 - 狀態改變時，以 HTTP POST 傳給 ESP32
 - 透過原廠 HTTP API 直接控制 Ulanzi TC002，不需要 MQTT broker 或 ESP32
 - 在 TC002 上建立 `ai_status` Custom App，同時顯示 GPT／Claude 狀態
@@ -37,6 +37,15 @@ open "dist/TEST AI Status Light.app"
 第一次啟動後，按「開啟權限設定」，在「系統設定 → 隱私權與安全性 → 輔助使用」允許 AI Status Light。若狀態沒有立即更新，關閉再重新開啟 App。
 
 若 macOS 阻止開啟自行簽署的 App，在 Finder 對 App 按右鍵後選「打開」。
+
+## 診斷輸出
+
+診斷輸出預設關閉，需要除錯時在 App 的「診斷輸出」區塊開啟。
+
+- 檔案位置：`~/Library/Application Support/AI Status Light/diagnostics.json`（權限 0600，目錄 0700）
+- 內容只有各 App 的狀態、固定清單內的關鍵字命中（例如 `stop`、`思考`）與本機回合訊號；不寫入按鈕文字、對話標題或任何 Accessibility 原文
+- 關閉開關時會刪除該檔案
+- App 啟動時會刪除舊版留在 `/tmp` 的診斷檔；升級前請先結束仍在執行的舊版 App，否則舊版會繼續重寫它
 
 ## Ulanzi TC002
 
