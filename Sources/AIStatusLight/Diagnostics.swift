@@ -71,7 +71,7 @@ enum DiagnosticsBuilder {
 }
 
 struct DiagnosticsWriter {
-    static let directoryName = "AI Status Light"
+    static let directoryName = AppVariant.current.name
     static let fileName = "diagnostics.json"
 
     static var defaultRootURL: URL {

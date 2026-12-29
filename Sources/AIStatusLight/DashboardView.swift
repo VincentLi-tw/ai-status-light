@@ -33,7 +33,7 @@ struct DashboardView: View {
                 webhookPanel
                 diagnosticsPanel
 
-                Text("本機狀態同時寫入 /tmp/ai-status-light.json")
+                Text("本機狀態同時寫入 \(AppVariant.current.statusFilePath)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(Self.versionLabel)
@@ -215,7 +215,7 @@ struct DashboardView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text("AI Status Light")
+                Text(AppVariant.current.name)
                     .font(.system(size: 26, weight: .bold, design: .rounded))
                 Text("ChatGPT 與 Claude 的桌面狀態提示燈")
                     .foregroundStyle(.secondary)
@@ -271,7 +271,7 @@ struct DashboardView: View {
             Text("預設關閉。開啟後只記錄狀態與關鍵字命中，不寫入按鈕文字或對話標題；關閉時會刪除檔案。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("~/Library/Application Support/AI Status Light/diagnostics.json")
+            Text("~/Library/Application Support/\(AppVariant.current.name)/diagnostics.json")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .textSelection(.enabled)

@@ -155,4 +155,17 @@ swiftc \
 
 (( TC002_FAILED == 0 ))
 
+# Release / TEST build tests (docs/test-specs/release-build.md).
+swiftc \
+  Sources/AIStatusLight/Models.swift \
+  Sources/AIStatusLight/SessionSignal.swift \
+  Sources/AIStatusLight/HookInstaller.swift \
+  Sources/AIStatusLight/ClaudeStatuslineBridge.swift \
+  Tests/BuildVariantVerification/main.swift \
+  -o "$VERIFICATION_DIR/build-variant-tests"
+
+"$VERIFICATION_DIR/build-variant-tests"
+
+Tests/ReleaseBuildVerification/run.sh
+
 echo "AI Status Light verification passed"
