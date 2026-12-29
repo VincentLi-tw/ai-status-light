@@ -31,10 +31,45 @@
 需求：macOS 13 或更新版本，以及 Swift 5.9 或更新版本。
 
 ```sh
-chmod +x scripts/make-app.sh
-./scripts/make-app.sh
+./scripts/make-app.sh test
 open "dist/TEST AI Status Light.app"
 ```
+
+## 建置正式版
+
+```sh
+./scripts/make-app.sh          # 同 ./scripts/make-app.sh release
+./scripts/make-app.sh test     # TEST 版
+```
+
+| | 正式版 | TEST 版 |
+|---|---|---|
+| App 名稱 | AI Status Light | TEST AI Status Light |
+| Bundle ID | `tw.vincent.ai-status-light` | `tw.vincent.ai-status-light.test` |
+| 資料夾（`~/Library/Application Support/`） | `AI Status Light/` | `TEST AI Status Light/` |
+| 狀態檔 | `/tmp/ai-status-light.json` | `/tmp/ai-status-light-test.json` |
+| 產物（`dist/`） | `.app`、`AI-Status-Light-<版號>.zip` | `.app`、`TEST-AI-Status-Light-<版號>.zip` |
+
+版號在 `Resources/Info.plist`（`CFBundleShortVersionString`）；build number 是建置時的 git commit 數。兩版都用 `swift build -c release`。
+
+### 安裝
+
+1. 把 `AI Status Light.app` 拖到「應用程式」（或解壓 zip 後拖入）。
+2. 首次開啟若被 Gatekeeper 擋下（App 只有 ad-hoc 簽章，未公證；在建置它的 Mac 上通常不會遇到，經下載或傳檔取得才會）：macOS 15 以上先開一次，再到「系統設定 → 隱私權與安全性」按「仍要打開」；較舊版本在 Finder 按右鍵選「打開」。
+3. 權限（區域網路、選用的輔助使用）是依 App 授權，需重新允許。
+4. TEST 版的偏好設定（TC002 位址、Webhook、各項開關）不會帶過來，需重新填寫。
+
+### 兩版並存
+
+可同時安裝與執行，偏好設定、資料夾與狀態檔各自獨立。以下仍是共用的：
+
+- Claude 的 statusline 只有一個，橋接一次只能裝在一版；要換版先在原版按「移除橋接」。
+- 兩版指向同一台 TC002 且 Custom App 名稱相同時會互相覆蓋，請關閉其中一版的 TC002 或改名。
+- 舊的 TEST 版（分開資料夾之前建置的）把 hooks 與橋接裝在 `AI Status Light/`，正式版會直接視為自己的；新的 TEST 版需要重新安裝 hooks。
+
+### 簽章的限制
+
+designated requirement 只有 bundle ID，重新建置後 macOS 權限可以沿用；代價是任何以同一個 ID 做 ad-hoc 簽章的程式都符合這個條件，可能沿用已授予的權限。ad-hoc 簽章無法證明發行者，要解決需 Developer ID 憑證（改用 cdhash 則每次建置都要重新授權）。只安裝自己建置的版本。
 
 ### 輔助使用掃描（選用）
 
@@ -45,7 +80,7 @@ open "dist/TEST AI Status Light.app"
 - 只讀取聊天輸入框附近控制項的名稱，不讀側欄、對話內容與草稿
 - 「Continue／Skip／Review／Confirm／繼續／略過／確認」這類一般按鈕，旁邊有「Deny／Reject／拒絕」等按鈕時才算等待操作
 
-若 macOS 阻止開啟自行簽署的 App，在 Finder 對 App 按右鍵後選「打開」。
+若 macOS 阻止開啟自行簽署的 App，見「建置正式版」的安裝步驟。
 
 ## 狀態 hooks
 

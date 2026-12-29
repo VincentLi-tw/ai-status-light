@@ -8,11 +8,14 @@ struct ClaudeStatuslineBridge {
     enum BridgeError: Error, LocalizedError {
         case invalidSettings
         case alreadyWrapped
+        case otherBuildInstalled
 
         var errorDescription: String? {
             switch self {
             case .invalidSettings: return "settings.json 不是有效的 JSON 物件，未做任何修改"
             case .alreadyWrapped: return "目前的 statusLine 已經呼叫橋接腳本，未做任何修改"
+            case .otherBuildInstalled:
+                return "另一版 AI Status Light 已安裝橋接，請先在該版移除。未做任何修改"
             }
         }
     }
@@ -49,6 +52,11 @@ struct ClaudeStatuslineBridge {
         let installed = existingCommand == command
         if !installed, existingCommand?.contains(scriptURL.path) == true {
             throw BridgeError.alreadyWrapped
+        }
+        // Each build would wrap the other's script and they could end up calling
+        // each other forever, so only one build holds the bridge at a time.
+        if !installed, existingCommand?.contains("AI Status Light/statusline-bridge.sh") == true {
+            throw BridgeError.otherBuildInstalled
         }
 
         try FileManager.default.createDirectory(

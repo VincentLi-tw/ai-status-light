@@ -15,9 +15,6 @@ struct HookInstaller {
         }
     }
 
-    /// Identifies our commands, including ones left by an older location.
-    private static let marker = "AI Status Light/hook.sh"
-
     let homeDirectory: URL
     let supportDirectory: URL
 
@@ -28,8 +25,12 @@ struct HookInstaller {
 
     static var defaultSupportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AI Status Light", isDirectory: true)
+            .appendingPathComponent(AppVariant.current.name, isDirectory: true)
     }
+
+    /// Identifies our commands, including ones left by an older location. The
+    /// leading slash keeps "AI Status Light" from matching the TEST build's.
+    private var marker: String { "/\(supportDirectory.lastPathComponent)/hook.sh" }
 
     var scriptURL: URL { supportDirectory.appendingPathComponent("hook.sh") }
     var eventsDirectory: URL { supportDirectory.appendingPathComponent("hook-events", isDirectory: true) }
@@ -61,7 +62,7 @@ struct HookInstaller {
               let hooks = config.root["hooks"] as? [String: Any] else { return false }
         return Self.events(for: tool).allSatisfy { event in
             (hooks[event] as? [Any] ?? []).contains { group in
-                ((group as? [String: Any])?["hooks"] as? [Any] ?? []).contains(where: Self.isOurs)
+                ((group as? [String: Any])?["hooks"] as? [Any] ?? []).contains(where: isOurs)
             }
         }
     }
@@ -72,7 +73,7 @@ struct HookInstaller {
         try writeScript()
 
         var root = config.root
-        var hooks = Self.removingOurHooks(from: root["hooks"] as? [String: Any] ?? [:])
+        var hooks = removingOurHooks(from: root["hooks"] as? [String: Any] ?? [:])
         let script = Self.quoted(scriptURL.path)
         let command = "if [ -f \(script) ]; then /bin/sh \(script) \(tool.rawValue); fi"
         for event in Self.events(for: tool) {
@@ -90,7 +91,7 @@ struct HookInstaller {
         let url = configURL(for: tool)
         let config = try readConfig(url)
         guard config.data != nil, let hooks = config.root["hooks"] as? [String: Any] else { return }
-        let remaining = Self.removingOurHooks(from: hooks)
+        let remaining = removingOurHooks(from: hooks)
         guard !NSDictionary(dictionary: remaining).isEqual(to: hooks) else { return }
 
         var root = config.root
@@ -166,12 +167,12 @@ struct HookInstaller {
 
     // MARK: - Hook entries
 
-    private static func isOurs(_ handler: Any) -> Bool {
+    private func isOurs(_ handler: Any) -> Bool {
         ((handler as? [String: Any])?["command"] as? String)?.contains(marker) == true
     }
 
     /// Drops our handlers, plus any group or event that becomes empty because of that.
-    private static func removingOurHooks(from hooks: [String: Any]) -> [String: Any] {
+    private func removingOurHooks(from hooks: [String: Any]) -> [String: Any] {
         var result = hooks
         for (event, value) in hooks {
             guard let groups = value as? [Any] else { continue }

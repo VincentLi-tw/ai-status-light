@@ -1,7 +1,7 @@
 import Foundation
 
 final class StatusOutput {
-    static let statusFileURL = URL(fileURLWithPath: "/tmp/ai-status-light.json")
+    static let statusFileURL = URL(fileURLWithPath: AppVariant.current.statusFilePath)
 
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()

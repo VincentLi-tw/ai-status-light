@@ -140,3 +140,21 @@ struct ClaudeUsage: Codable, Equatable {
     let fetchedAt: Date
     var source: UsageSource = .unknown
 }
+
+/// The release build and the TEST build can be installed side by side, so every
+/// fixed location they write to differs. An unbundled run counts as release.
+struct AppVariant: Equatable {
+    let name: String
+    let statusFilePath: String
+
+    static let release = AppVariant(name: "AI Status Light", statusFilePath: "/tmp/ai-status-light.json")
+    static let test = AppVariant(
+        name: "TEST AI Status Light", statusFilePath: "/tmp/ai-status-light-test.json"
+    )
+
+    static func named(_ bundleName: String?) -> AppVariant {
+        bundleName == test.name ? test : release
+    }
+
+    static let current = named(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+}

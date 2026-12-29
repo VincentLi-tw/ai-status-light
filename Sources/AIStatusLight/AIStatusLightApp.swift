@@ -5,7 +5,7 @@ struct AIStatusLightApp: App {
     @StateObject private var monitor = AppMonitor()
 
     var body: some Scene {
-        WindowGroup("AI Status Light") {
+        WindowGroup(AppVariant.current.name) {
             DashboardView()
                 .environmentObject(monitor)
         }
@@ -22,12 +22,12 @@ struct AIStatusLightApp: App {
             Button("立即重新偵測") {
                 monitor.refresh()
             }
-            Button("結束 AI Status Light") {
+            Button("結束 \(AppVariant.current.name)") {
                 NSApplication.shared.terminate(nil)
             }
         } label: {
             Image(systemName: monitor.aggregateState.symbolName)
-                .accessibilityLabel("AI Status Light：\(monitor.aggregateState.title)")
+                .accessibilityLabel("\(AppVariant.current.name)：\(monitor.aggregateState.title)")
         }
     }
 }
